@@ -1,9 +1,15 @@
 # oxo-flow-nanoseq — Nanopore long-read: demultiplexing, QC and alignment
 
+<!-- oxo-flow-badges:start -->
+[![oxo-flow](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-nanoseq-rating.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+[![live](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-nanoseq-live.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+[![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-nanoseq-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+<!-- oxo-flow-badges:end -->
+
 [![CI](https://github.com/oxo-flow-community/oxo-flow-nanoseq/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-nanoseq/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-> ★ Verified · ⇄ Official port of [`nf-core/nanoseq`](https://github.com/nf-core/nanoseq) @ `3.1.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> ⇄ Official port of [`nf-core/nanoseq`](https://github.com/nf-core/nanoseq) @ `3.1.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 Run raw nanopore long reads through a complete analysis pipeline: barcode
 demultiplexing with qcat, per-sample QC with NanoPlot and FastQC, alignment
