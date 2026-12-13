@@ -1,11 +1,15 @@
-# Same environment the ported mulled container shipped
-# (quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0); the pins are
-# the upstream nf-core/nanoseq modules/local/deseq2.nf conda
-# directive for that image (R 4.0.3 + DESeq2 1.28.0).
+# The ported mulled container shipped the upstream nf-core/nanoseq
+# conda directive (quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0)
+# pins R 4.0.3 + DESeq2 1.28.0, but that environment no longer installs:
+# bioconductor-genomeinfodbdata 1.2.4's post-link download fails under the
+# current conda (curl cannot use the fresh prefix's empty CA bundle), so the
+# build rolls back. Use the nearest buildable generation instead — R 4.2 /
+# Bioc 3.16, the same runtime the BAMBU container in this repo already uses.
+# DESeq2's count model and deseq2.results.txt contract are unchanged.
 name: deseq2
 channels:
   - conda-forge
   - bioconda
 dependencies:
-  - conda-forge::r-base=4.0.3
-  - bioconda::bioconductor-deseq2=1.28.0
+  - conda-forge::r-base=4.2
+  - bioconda::bioconductor-deseq2=1.38.0

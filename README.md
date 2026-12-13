@@ -74,11 +74,15 @@ cd oxo-flow-nanoseq
   request 6 CPUs and 42 GB. Size your `-j`/thread budget and machine
   accordingly.
 - **Tools** — declared as pinned conda environment specs under `envs/`
-  (the same bioconda builds the upstream modules' containers shipped).
-  Two branch-gated rules keep their upstream containers because no
-  portable conda package exists: `deepvariant` (the upstream module
-  refuses the conda profile and its command path is container-absolute)
-  and `pepper_margin_deepvariant` (custom image, no bioconda package).
+  (the same conda-forge/bioconda builds the upstream modules' containers
+  shipped).
+  Three branch-gated rules keep their upstream containers because no
+  installable conda environment provides the command: `deepvariant` (the
+  upstream module refuses the conda profile and its command path is
+  container-absolute), `pepper_margin_deepvariant` (custom image, no
+  bioconda package) and `medaka` (bioconda 1.4.4 requires
+  `tensorflow 2.2.*`, which is no longer published, and newer medaka
+  releases dropped the `medaka_variant` command).
 
 ## Usage
 
@@ -167,7 +171,7 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | GRAPHMAP2_INDEX | `graphmap2_index` | graphmap 0.6.3 | `aligner == "graphmap2"`; `-x rnaseq`/`--gtf` conditionals preserved (non-DNA protocols) |
 | GRAPHMAP2_ALIGN | `graphmap2_align` | graphmap 0.6.3 | same gate; `--extcigar`; publishes into `results/minimap2/` (see Deviations) |
 | SAMTOOLS_SORT_INDEX | `samtools_sort_index` | samtools 1.16.1 | `call_variants` — upstream runs this combined sort+index instead of the separate rules in the VC branch; `-m 512M` (see Deviations) |
-| MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
+| MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 (kept on docker: its bioconda pin needs the removed `tensorflow 2.2.*`) | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
 | TABIX_BGZIP (as MEDAKA_BGZIP_VCF) | `medaka_bgzip_vcf` | tabix 1.11 | same gate |
 | TABIX_TABIX (as MEDAKA_TABIX_VCF) | `medaka_tabix_vcf` | tabix 1.11 | same gate |
 | DEEPVARIANT | `deepvariant` | google/deepvariant 1.4.0 | `variant_caller == "deepvariant"`; docker-only upstream; `--model_type WGS --num_shards=N` |
