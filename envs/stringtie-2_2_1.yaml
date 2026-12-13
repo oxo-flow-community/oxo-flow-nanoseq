@@ -3,7 +3,7 @@
 # from stringtie-2.1.4.yaml instead of consolidating: the upstream
 # modules declare different versions and GTF output is not
 # guaranteed byte-identical across them.
-name: stringtie-2.2.1
+name: stringtie-2_2_1
 channels:
   - conda-forge
   - bioconda

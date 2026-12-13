@@ -2,7 +2,7 @@
 # (quay.io/biocontainers/stringtie:2.1.4--h7e0af3c_0). The merge
 # rule pins a different era build, so the two stringtie rules keep
 # separate content-addressed envs (see stringtie-2.2.1.yaml).
-name: stringtie-2.1.4
+name: stringtie-2_1_4
 channels:
   - conda-forge
   - bioconda
