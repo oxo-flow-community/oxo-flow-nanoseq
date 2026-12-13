@@ -8,3 +8,11 @@ channels:
   - bioconda
 dependencies:
   - bioconda::multiqc=1.13
+  # Era pins: MultiQC 1.13 imports pkg_resources (utils/config.py) and
+  # distutils (multiqc.py), removed by Setuptools 82 and Python 3.12
+  # respectively. Unpinned, the solver pairs the 2022-era package with
+  # python 3.15 + setuptools 84 and multiqc dies at import (live:
+  # `ModuleNotFoundError: No module named 'pkg_resources'`). Same class
+  # as qcat (#15).
+  - conda-forge::python=3.10
+  - conda-forge::setuptools<82

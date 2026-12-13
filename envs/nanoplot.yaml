@@ -6,3 +6,11 @@ channels:
   - bioconda
 dependencies:
   - bioconda::nanoplot=1.41.0
+  # Era pins: NanoPlot 1.41's bundled nanoplotter imports
+  # `kaleido.scopes.plotly.PlotlyScope`, which the kaleido 1.x rewrite
+  # removed. Unpinned, the solver pairs the 2022-era package with python
+  # 3.14 + python-kaleido 1.5 and NanoPlot dies at import (live:
+  # `ModuleNotFoundError: No module named 'kaleido.scopes'`; the rule's
+  # `mv NanoPlot_*.log` then fails because no log was ever written).
+  - conda-forge::python=3.10
+  - conda-forge::python-kaleido=0.2.1

@@ -252,12 +252,16 @@ NanoPlot \\
 ## The -o outdir is required: parallel rule instances share the workdir
 ## CWD and NanoPlot's fixed file names would race each other there
 ## (live evidence: mv 'No such file' as the sibling instance's mv moved
-## the shared files first).
-mv {config.out_dir}/nanoplot/{sample}/NanoPlot-report.html {output[0]}
+## the shared files first). -o writes the report straight to output[0],
+## so the old self-mv there was a no-op that failed ("same file").
 # NanoPlot 1.41 writes a dated log (NanoPlot_<ts>.log), not NanoPlot.log,
 # and no NanoPlot-data.tsv.gz for small inputs (verified in the pinned
-# container) — the data tsv is not a declared output.
-mv {config.out_dir}/nanoplot/{sample}/NanoPlot_*.log {output[1]}
+# container) — the data tsv is not a declared output. Guard the move:
+# a bare glob made a failed NanoPlot (broken env import) surface as a
+# puzzling `mv: cannot stat ... NanoPlot_*.log`.
+np_log=$(ls {config.out_dir}/nanoplot/{sample}/NanoPlot_*.log 2>/dev/null | head -n1)
+[ -n "$np_log" ] || { echo "NanoPlot wrote no NanoPlot_*.log in {config.out_dir}/nanoplot/{sample}" >&2; exit 1; }
+mv "$np_log" {output[1]}
 """
 
 [rules.resources]
