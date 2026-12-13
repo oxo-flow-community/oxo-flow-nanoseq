@@ -57,6 +57,14 @@ protocol = "DNA"
 barcode_kit = "RBK001"
 qcat_min_score = 60
 qcat_detect_middle = false
+# -- Barcode-only demultiplexing (qcat --simple; upstream always uses the
+#    adapter-aware EPI2ME model). The shipped fixture carries the RBK001
+#    barcode at the read 5' end but no nanopore adapter, so the EPI2ME
+#    model scores it below --min-score (live: 53/60 reads 'none', only
+#    5+1 assigned). qcat's --simple kit-table lookup classifies all
+#    30+30. Real adapter-containing reads should set this false to keep
+#    the upstream EPI2ME behaviour.
+qcat_simple = true
 skip_demultiplexing = false
 # -- Raw read cleaning (upstream default: off). Upstream downloads the
 #    lambda genome when --nanolyse_fasta is unset (GET_NANOLYSE_FASTA);
@@ -179,6 +187,10 @@ output = [
 description = "Demultiplex the raw nanopore fastq with qcat"
 when = "!config.skip_demultiplexing"
 shell = """
+## Abort on the first failing command: the previous revision ended in
+## `true`, so a qcat crash (live: missing pkg_resources) was reported
+## COMPLETED and every downstream rule consumed the empty output.
+set -e
 ## Unzip fastq file (qcat does not support zipped files)
 FILE={config.input_path}
 case "$FILE" in
@@ -187,7 +199,10 @@ zcat {config.input_path} > unzipped.fastq
 FILE=unzipped.fastq
     ;;
 esac
+## --simple only when requested for barcode-only reads (see qcat_simple);
 ## --detect-middle only when requested (upstream: params.qcat_detect_middle)
+SIMPLE=""
+[ "{config.qcat_simple}" = "true" ] && SIMPLE="--simple"
 DETECT_MIDDLE=""
 [ "{config.qcat_detect_middle}" = "true" ] && DETECT_MIDDLE="--detect-middle true"
 mkdir -p {config.out_dir}/qcat/fastq
@@ -196,6 +211,7 @@ qcat \\
     -b {config.out_dir}/qcat/fastq \\
     --kit {config.barcode_kit} \\
     --min-score {config.qcat_min_score} \\
+    $SIMPLE \\
     $DETECT_MIDDLE
 
 ## Zip fastq files (gzip, as upstream) — qcat 1.1.0 writes .fastq.gz
@@ -203,7 +219,6 @@ qcat \\
 for f in {config.out_dir}/qcat/fastq/*.fastq; do
   [ -e "$f" ] && gzip "$f"
 done
-true
 """
 
 [rules.resources]

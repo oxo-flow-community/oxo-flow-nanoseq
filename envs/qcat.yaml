@@ -6,3 +6,8 @@ channels:
   - bioconda
 dependencies:
   - bioconda::qcat=1.1.0
+  # qcat 1.1.0's console script and adapters module import pkg_resources,
+  # which Setuptools 82 removed. The bioconda noarch package does not
+  # declare setuptools and the conda-forge python build does not ship it
+  # (live: ModuleNotFoundError: No module named 'pkg_resources').
+  - setuptools<82
