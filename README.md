@@ -73,10 +73,12 @@ cd oxo-flow-nanoseq
   84 GB RAM; most medium rules (qcat, fastqc, alignment, sorting, coverage)
   request 6 CPUs and 42 GB. Size your `-j`/thread budget and machine
   accordingly.
-- **Tools** — delivered as containers with pinned images: every rule runs
-  in the upstream module's exact `quay.io/biocontainers/<tool>:<tag>`
-  image via the docker environment backend. Requires Docker (or
-  Singularity) at runtime.
+- **Tools** — declared as pinned conda environment specs under `envs/`
+  (the same bioconda builds the upstream modules' containers shipped).
+  Two branch-gated rules keep their upstream containers because no
+  portable conda package exists: `deepvariant` (the upstream module
+  refuses the conda profile and its command path is container-absolute)
+  and `pepper_margin_deepvariant` (custom image, no bioconda package).
 
 ## Usage
 
