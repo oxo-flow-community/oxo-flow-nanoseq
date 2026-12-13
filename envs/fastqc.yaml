@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/fastqc:0.11.9--0).
+name: fastqc
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::fastqc=0.11.9

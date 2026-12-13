@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/qcat:1.1.0--py_0).
+name: qcat
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::qcat=1.1.0

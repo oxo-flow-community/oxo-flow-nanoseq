@@ -1,0 +1,9 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/python:3.8.3) — used by samplesheet_check, which
+# runs scripts/check_samplesheet.py from this repo.
+name: python
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.8.3

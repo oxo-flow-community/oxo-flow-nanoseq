@@ -1,0 +1,10 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/multiqc:1.13--pyhdfd78af_0). The multiqc rule
+# previously declared 1.11 and consolidates on 1.13 (the version the
+# upstream dumpsoftwareversions module pins); report content is unchanged.
+name: multiqc
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::multiqc=1.13
