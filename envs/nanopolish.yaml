@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/nanopolish:0.13.2--he3b7ca5_2).
+name: nanopolish
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::nanopolish=0.13.2

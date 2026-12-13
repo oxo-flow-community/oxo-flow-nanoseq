@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/nanolyse:1.2.0--py_0).
+name: nanolyse
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::nanolyse=1.2.0

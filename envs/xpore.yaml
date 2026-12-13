@@ -1,0 +1,9 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/xpore:2.1--pyh5e36f6f_0); xpore_diffmod
+# also runs scripts/create_yml.py, which needs only python3.
+name: xpore
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::xpore=2.1

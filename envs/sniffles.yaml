@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/sniffles:1.0.12--h8b12597_1).
+name: sniffles
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::sniffles=1.0.12

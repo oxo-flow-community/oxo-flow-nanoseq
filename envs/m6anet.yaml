@@ -1,0 +1,15 @@
+# The custom image (docker.io/yuukiiwa/m6anet:1.0) has no bioconda
+# 1.0 build; this is the nearest bioconda release that still ships
+# the m6anet-dataprep / m6anet-run_inference console scripts the
+# rules call. Its inference output dirs are terminal workflow
+# outputs, so no in-workflow consumer sees the format change.
+name: m6anet
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::m6anet=2.0.2
+  # m6anet 2.0.2 resolves its bundled model paths through pkg_resources,
+  # which Setuptools 82 removed (same live failure class as qcat: the
+  # bioconda package does not declare setuptools).
+  - setuptools<82

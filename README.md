@@ -73,10 +73,16 @@ cd oxo-flow-nanoseq
   84 GB RAM; most medium rules (qcat, fastqc, alignment, sorting, coverage)
   request 6 CPUs and 42 GB. Size your `-j`/thread budget and machine
   accordingly.
-- **Tools** — delivered as containers with pinned images: every rule runs
-  in the upstream module's exact `quay.io/biocontainers/<tool>:<tag>`
-  image via the docker environment backend. Requires Docker (or
-  Singularity) at runtime.
+- **Tools** — declared as pinned conda environment specs under `envs/`
+  (the same conda-forge/bioconda builds the upstream modules' containers
+  shipped).
+  Three branch-gated rules keep their upstream containers because no
+  installable conda environment provides the command: `deepvariant` (the
+  upstream module refuses the conda profile and its command path is
+  container-absolute), `pepper_margin_deepvariant` (custom image, no
+  bioconda package) and `medaka` (bioconda 1.4.4 requires
+  `tensorflow 2.2.*`, which is no longer published, and newer medaka
+  releases dropped the `medaka_variant` command).
 
 ## Usage
 
@@ -165,7 +171,7 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | GRAPHMAP2_INDEX | `graphmap2_index` | graphmap 0.6.3 | `aligner == "graphmap2"`; `-x rnaseq`/`--gtf` conditionals preserved (non-DNA protocols) |
 | GRAPHMAP2_ALIGN | `graphmap2_align` | graphmap 0.6.3 | same gate; `--extcigar`; publishes into `results/minimap2/` (see Deviations) |
 | SAMTOOLS_SORT_INDEX | `samtools_sort_index` | samtools 1.16.1 | `call_variants` — upstream runs this combined sort+index instead of the separate rules in the VC branch; `-m 512M` (see Deviations) |
-| MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
+| MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 (kept on docker: its bioconda pin needs the removed `tensorflow 2.2.*`) | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
 | TABIX_BGZIP (as MEDAKA_BGZIP_VCF) | `medaka_bgzip_vcf` | tabix 1.11 | same gate |
 | TABIX_TABIX (as MEDAKA_TABIX_VCF) | `medaka_tabix_vcf` | tabix 1.11 | same gate |
 | DEEPVARIANT | `deepvariant` | google/deepvariant 1.4.0 | `variant_caller == "deepvariant"`; docker-only upstream; `--model_type WGS --num_shards=N` |
@@ -189,8 +195,8 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | NANOPOLISH_INDEX_EVENTALIGN | `nanopolish_index_eventalign` | nanopolish 0.13.2 | `protocol == directRNA && !skip_modification_analysis && nanopolish_fast5 != ""`; `nanopolish index -d <fast5>` + `eventalign --scale-events --signal-index` (see Deviations for the fast5 gate guard) |
 | XPORE_DATAPREP | `xpore_dataprep` | xpore 2.1 | `!skip_xpore` (same branch gate); `--genome --gtf_or_gff --transcript_fasta` |
 | XPORE_DIFFMOD | `xpore_diffmod` | xpore 2.1 | same gate; upstream `bin/create_yml.py` verbatim; depends_on dataprep dir |
-| M6ANET_DATAPREP | `m6anet_dataprep` | docker.io/yuukiiwa/m6anet:1.0 | `!skip_m6anet` (same branch gate) |
-| M6ANET_INFERENCE | `m6anet_inference` | docker.io/yuukiiwa/m6anet:1.0 | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
+| M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (image tag 1.0 has no bioconda build) | `!skip_m6anet` (same branch gate) |
+| M6ANET_INFERENCE | `m6anet_inference` | m6anet 2.0.2 (same deviation) | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
 | BAM_RENAME | `bam_rename` | sed 4.7.0 (shell-only container) | `skip_alignment && sample_bams != ""`; comma-separated `sample_bams` split via expand_inputs and linked to the barcode names, `[ ! -f ] && ln -s` like upstream |
 | GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (browser UA; see Deviations 5); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or tar.gz (idempotent extraction into `results/jaffal/for_jaffal/`, safe under parallel samples), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` and moves `*.fasta *.csv` to `results/jaffal/` |
 
