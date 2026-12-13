@@ -9,3 +9,7 @@ channels:
   - bioconda
 dependencies:
   - bioconda::m6anet=2.0.2
+  # m6anet 2.0.2 resolves its bundled model paths through pkg_resources,
+  # which Setuptools 82 removed (same live failure class as qcat: the
+  # bioconda package does not declare setuptools).
+  - setuptools<82
