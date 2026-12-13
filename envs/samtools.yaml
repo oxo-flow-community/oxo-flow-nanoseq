@@ -1,0 +1,12 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/samtools:1.16.1--h6899075_1) so switching the
+# delivery backend does not change tool versions. The pending-path rules
+# that previously declared samtools 1.13 (get_chrom_sizes) and 1.15.1
+# (samtools_view) consolidate on this pin; view/sort/stats/flagstat/
+# idxstats/faidx output formats are unchanged across these releases.
+name: samtools
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::samtools=1.16.1

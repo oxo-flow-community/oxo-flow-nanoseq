@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/nanoplot:1.41.0--pyhdfd78af_0).
+name: nanoplot
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::nanoplot=1.41.0

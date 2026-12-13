@@ -160,7 +160,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/python:3.8.3"
+conda = "envs/python.yaml"
 
 # ---------------------------------------------------------------------------
 # 2. Demultiplex (upstream: QCAT, label process_medium)
@@ -211,7 +211,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/qcat:1.1.0--py_0"
+conda = "envs/qcat.yaml"
 
 # ---------------------------------------------------------------------------
 # 3. NanoPlot QC (upstream: NANOPLOT, label process_low)
@@ -250,7 +250,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/nanoplot:1.41.0--pyhdfd78af_0"
+conda = "envs/nanoplot.yaml"
 
 # ---------------------------------------------------------------------------
 # 4. FastQC (upstream: FASTQC, label process_medium)
@@ -281,7 +281,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/fastqc:0.11.9--0"
+conda = "envs/fastqc.yaml"
 
 # ---------------------------------------------------------------------------
 # 5. Chromosome sizes (upstream: GET_CHROM_SIZES, label process_medium)
@@ -309,7 +309,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.13--h8c37831_0"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 6. Reference faidx (upstream: SAMTOOLS_FAIDX, label process_single)
@@ -335,7 +335,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 7. GTF -> BED12 (upstream: GTF2BED, label process_low)
@@ -402,7 +402,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/minimap2:2.17--hed695b0_3"
+conda = "envs/minimap2.yaml"
 
 # ---------------------------------------------------------------------------
 # 9. minimap2 align (upstream: MINIMAP2_ALIGN, label process_medium)
@@ -455,7 +455,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/minimap2:2.17--hed695b0_3"
+conda = "envs/minimap2.yaml"
 
 # ---------------------------------------------------------------------------
 # 10. Sam -> Bam (upstream: SAMTOOLS_VIEW_BAM, label process_medium)
@@ -475,7 +475,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.15.1--h1170115_0"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 11. Sort BAM (upstream: SAMTOOLS_SORT, label process_medium,
@@ -499,7 +499,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 12. Index BAM (upstream: SAMTOOLS_INDEX, label process_low,
@@ -523,7 +523,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 13. samtools stats (upstream: SAMTOOLS_STATS, label process_single)
@@ -552,7 +552,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 14. samtools idxstats (upstream: SAMTOOLS_IDXSTATS, label process_single,
@@ -580,7 +580,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 15. samtools flagstat (upstream: SAMTOOLS_FLAGSTAT, label process_single)
@@ -607,7 +607,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 16. BAM -> BEDGraph (upstream: BEDTOOLS_GENOMECOV, label process_medium)
@@ -637,7 +637,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bedtools:2.29.2--hc088bd4_0"
+conda = "envs/bedtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 17. BEDGraph -> BigWig (upstream: UCSC_BEDGRAPHTOBIGWIG,
@@ -661,7 +661,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/ucsc-bedgraphtobigwig:377--h446ed27_1"
+conda = "envs/ucsc-bedgraphtobigwig.yaml"
 
 # ---------------------------------------------------------------------------
 # 18. Software versions (upstream: CUSTOM_DUMPSOFTWAREVERSIONS,
@@ -686,7 +686,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/multiqc:1.13--pyhdfd78af_0"
+conda = "envs/multiqc.yaml"
 
 # ---------------------------------------------------------------------------
 # 19. MultiQC (upstream: MULTIQC, label process_medium)
@@ -742,7 +742,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/multiqc:1.11--pyhdfd78af_0"
+conda = "envs/multiqc.yaml"
 
 # ---------------------------------------------------------------------------
 # 20. Raw read cleaning (upstream: NANOLYSE, label process_low)

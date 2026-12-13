@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/ucsc-bedgraphtobigwig:377--h446ed27_1).
+name: ucsc-bedgraphtobigwig
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::ucsc-bedgraphtobigwig=377
