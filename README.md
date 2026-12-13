@@ -191,8 +191,8 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | NANOPOLISH_INDEX_EVENTALIGN | `nanopolish_index_eventalign` | nanopolish 0.13.2 | `protocol == directRNA && !skip_modification_analysis && nanopolish_fast5 != ""`; `nanopolish index -d <fast5>` + `eventalign --scale-events --signal-index` (see Deviations for the fast5 gate guard) |
 | XPORE_DATAPREP | `xpore_dataprep` | xpore 2.1 | `!skip_xpore` (same branch gate); `--genome --gtf_or_gff --transcript_fasta` |
 | XPORE_DIFFMOD | `xpore_diffmod` | xpore 2.1 | same gate; upstream `bin/create_yml.py` verbatim; depends_on dataprep dir |
-| M6ANET_DATAPREP | `m6anet_dataprep` | docker.io/yuukiiwa/m6anet:1.0 | `!skip_m6anet` (same branch gate) |
-| M6ANET_INFERENCE | `m6anet_inference` | docker.io/yuukiiwa/m6anet:1.0 | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
+| M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (image tag 1.0 has no bioconda build) | `!skip_m6anet` (same branch gate) |
+| M6ANET_INFERENCE | `m6anet_inference` | m6anet 2.0.2 (same deviation) | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
 | BAM_RENAME | `bam_rename` | sed 4.7.0 (shell-only container) | `skip_alignment && sample_bams != ""`; comma-separated `sample_bams` split via expand_inputs and linked to the barcode names, `[ ! -f ] && ln -s` like upstream |
 | GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (browser UA; see Deviations 5); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or tar.gz (idempotent extraction into `results/jaffal/for_jaffal/`, safe under parallel samples), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` and moves `*.fasta *.csv` to `results/jaffal/` |
 
