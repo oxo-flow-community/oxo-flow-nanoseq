@@ -1375,7 +1375,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-conda = "envs/stringtie-2.1.4.yaml"
+conda = "envs/stringtie-2_1_4.yaml"
 
 [[rules]]
 name = "stringtie_merge"
@@ -1402,7 +1402,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-conda = "envs/stringtie-2.2.1.yaml"
+conda = "envs/stringtie-2_2_1.yaml"
 
 [[rules]]
 name = "subread_featurecounts"
