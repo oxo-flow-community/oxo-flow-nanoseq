@@ -1,0 +1,9 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/jaffa:2.3--hdfd78af_0); the package pulls
+# bpipe and its stage dependencies, which jaffal_ref invokes.
+name: jaffa
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::jaffa=2.3

@@ -1,0 +1,9 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/tabix:1.11--hdfd78af_0); provides both
+# tabix and bgzip, the two commands the tabix-bgzip rules use.
+name: tabix
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::tabix=1.11

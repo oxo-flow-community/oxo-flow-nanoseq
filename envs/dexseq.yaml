@@ -1,0 +1,14 @@
+# Same environment the ported custom image shipped
+# (docker.io/yuukiiwa/nanoseq:dexseq); the pins are the upstream
+# nf-core/nanoseq modules/local/dexseq.nf conda directive for that
+# image (R 4.0.2 + DEXSeq 1.36.0 + DRIMSeq 1.18.0 + stageR 1.12.0);
+# run_dexseq.r loads all three Bioconductor packages.
+name: dexseq
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - conda-forge::r-base=4.0.2
+  - bioconda::bioconductor-dexseq=1.36.0
+  - bioconda::bioconductor-drimseq=1.18.0
+  - bioconda::bioconductor-stager=1.12.0

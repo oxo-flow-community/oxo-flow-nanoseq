@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/graphmap:0.6.3--he513fc3_0).
+name: graphmap
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::graphmap=0.6.3

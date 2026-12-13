@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/cutesv:1.0.12--pyhdfd78af_0).
+name: cutesv
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::cutesv=1.0.12

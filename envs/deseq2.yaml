@@ -1,0 +1,11 @@
+# Same environment the ported mulled container shipped
+# (quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0); the pins are
+# the upstream nf-core/nanoseq modules/local/deseq2.nf conda
+# directive for that image (R 4.0.3 + DESeq2 1.28.0).
+name: deseq2
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - conda-forge::r-base=4.0.3
+  - bioconda::bioconductor-deseq2=1.28.0

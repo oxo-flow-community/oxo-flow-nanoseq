@@ -1,0 +1,9 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/subread:2.0.1--hed695b0_0); provides
+# featureCounts.
+name: subread
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::subread=2.0.1

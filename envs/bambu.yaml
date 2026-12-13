@@ -1,0 +1,9 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/bioconductor-bambu:3.0.8--r42hc247a5b_0);
+# the r42 build pulls the matching R 4.2 runtime.
+name: bambu
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::bioconductor-bambu=3.0.8

@@ -1,0 +1,10 @@
+# Same conda-forge build the ported container shipped
+# (quay.io/biocontainers/curl:7.71.1); only used by
+# get_jaffal_ref for the figshare download (operator-staged
+# reference bundles bypass that rule).
+name: curl
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - conda-forge::curl=7.71.1

@@ -1,0 +1,8 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/ucsc-bedtobigbed:377--h446ed27_1).
+name: ucsc-bedtobigbed
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::ucsc-bedtobigbed=377

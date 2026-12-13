@@ -1,0 +1,11 @@
+# Same bioconda build the ported container shipped
+# (quay.io/biocontainers/stringtie:2.2.1--hecb563c_2). Kept distinct
+# from stringtie-2.1.4.yaml instead of consolidating: the upstream
+# modules declare different versions and GTF output is not
+# guaranteed byte-identical across them.
+name: stringtie-2.2.1
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bioconda::stringtie=2.2.1

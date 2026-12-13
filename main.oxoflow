@@ -372,7 +372,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/perl:5.26.2"
+conda = "envs/perl.yaml"
 
 # ---------------------------------------------------------------------------
 # 8. minimap2 index (upstream: MINIMAP2_INDEX, label process_high)
@@ -789,7 +789,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/nanolyse:1.2.0--py_0"
+conda = "envs/nanolyse.yaml"
 
 # ---------------------------------------------------------------------------
 # 21-22. Graphmap2 aligner branch (upstream: GRAPHMAP2_INDEX/GRAPHMAP2_ALIGN,
@@ -837,7 +837,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/graphmap:0.6.3--he513fc3_0"
+conda = "envs/graphmap.yaml"
 
 [[rules]]
 name = "graphmap2_align"
@@ -872,7 +872,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/graphmap:0.6.3--he513fc3_0"
+conda = "envs/graphmap.yaml"
 
 # ---------------------------------------------------------------------------
 # 23. Combined sort + index (upstream: SAMTOOLS_SORT_INDEX, label
@@ -900,7 +900,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.16.1--h6899075_1"
+conda = "envs/samtools.yaml"
 
 # ---------------------------------------------------------------------------
 # 24. BAM rename (upstream: BAM_RENAME, label process_medium)
@@ -936,7 +936,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/sed:4.7.0"
+conda = "envs/sed.yaml"
 
 # ---------------------------------------------------------------------------
 # 25-26. BigBed tracks (upstream: BEDTOOLS_BAMBED + UCSC_BED12TOBIGBED, label
@@ -967,7 +967,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bedtools:2.29.2--hc088bd4_0"
+conda = "envs/bedtools.yaml"
 
 [[rules]]
 name = "ucsc_bed12tobigbed"
@@ -987,7 +987,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/ucsc-bedtobigbed:377--h446ed27_1"
+conda = "envs/ucsc-bedtobigbed.yaml"
 
 # ---------------------------------------------------------------------------
 # 27-33. Short variant calling (upstream: SHORT_VARIANT_CALLING, gated on
@@ -1034,7 +1034,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/medaka:1.4.4--py38h130def0_0"
+conda = "envs/medaka.yaml"
 
 [[rules]]
 name = "medaka_bgzip_vcf"
@@ -1051,7 +1051,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/tabix:1.11--hdfd78af_0"
+conda = "envs/tabix.yaml"
 
 [[rules]]
 name = "medaka_tabix_vcf"
@@ -1068,7 +1068,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/tabix:1.11--hdfd78af_0"
+conda = "envs/tabix.yaml"
 
 [[rules]]
 name = "deepvariant"
@@ -1117,7 +1117,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/tabix:1.11--hdfd78af_0"
+conda = "envs/tabix.yaml"
 
 [[rules]]
 name = "deepvariant_tabix_gvcf"
@@ -1134,7 +1134,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/tabix:1.11--hdfd78af_0"
+conda = "envs/tabix.yaml"
 
 [[rules]]
 name = "pepper_margin_deepvariant"
@@ -1202,7 +1202,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/sniffles:1.0.12--h8b12597_1"
+conda = "envs/sniffles.yaml"
 
 [[rules]]
 name = "sniffles_sort_vcf"
@@ -1222,7 +1222,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bcftools:1.16--hfe4b78e_1"
+conda = "envs/bcftools.yaml"
 
 [[rules]]
 name = "sniffles_tabix_vcf"
@@ -1239,7 +1239,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/tabix:1.11--hdfd78af_0"
+conda = "envs/tabix.yaml"
 
 [[rules]]
 name = "cutesv"
@@ -1267,7 +1267,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/cutesv:1.0.12--pyhdfd78af_0"
+conda = "envs/cutesv.yaml"
 
 [[rules]]
 name = "cutesv_sort_vcf"
@@ -1287,7 +1287,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bcftools:1.16--hfe4b78e_1"
+conda = "envs/bcftools.yaml"
 
 [[rules]]
 name = "cutesv_tabix_vcf"
@@ -1304,7 +1304,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/tabix:1.11--hdfd78af_0"
+conda = "envs/tabix.yaml"
 
 # ---------------------------------------------------------------------------
 # 40-47. Quantification and differential analysis (upstream: gated on
@@ -1350,7 +1350,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bioconductor-bambu:3.0.8--r42hc247a5b_0"
+conda = "envs/bambu.yaml"
 
 [[rules]]
 name = "stringtie2"
@@ -1375,7 +1375,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/stringtie:2.1.4--h7e0af3c_0"
+conda = "envs/stringtie-2.1.4.yaml"
 
 [[rules]]
 name = "stringtie_merge"
@@ -1402,7 +1402,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/stringtie:2.2.1--hecb563c_2"
+conda = "envs/stringtie-2.2.1.yaml"
 
 [[rules]]
 name = "subread_featurecounts"
@@ -1452,7 +1452,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/subread:2.0.1--hed695b0_0"
+conda = "envs/subread.yaml"
 
 [[rules]]
 name = "deseq2"
@@ -1470,7 +1470,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0"
+conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "deseq2_featurecounts"
@@ -1488,7 +1488,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0"
+conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "dexseq"
@@ -1506,7 +1506,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "docker.io/yuukiiwa/nanoseq:dexseq"
+conda = "envs/dexseq.yaml"
 
 [[rules]]
 name = "dexseq_featurecounts"
@@ -1524,7 +1524,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "docker.io/yuukiiwa/nanoseq:dexseq"
+conda = "envs/dexseq.yaml"
 
 # ---------------------------------------------------------------------------
 # 48-52. RNA modification analysis (upstream: RNA_MODIFICATION_XPORE_M6ANET,
@@ -1567,7 +1567,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/nanopolish:0.13.2--he3b7ca5_2"
+conda = "envs/nanopolish.yaml"
 
 [[rules]]
 name = "xpore_dataprep"
@@ -1592,7 +1592,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/xpore:2.1--pyh5e36f6f_0"
+conda = "envs/xpore.yaml"
 
 [[rules]]
 name = "xpore_diffmod"
@@ -1623,7 +1623,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/xpore:2.1--pyh5e36f6f_0"
+conda = "envs/xpore.yaml"
 
 [[rules]]
 name = "m6anet_dataprep"
@@ -1643,7 +1643,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "docker.io/yuukiiwa/m6anet:1.0"
+conda = "envs/m6anet.yaml"
 
 [[rules]]
 name = "m6anet_inference"
@@ -1667,7 +1667,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "docker.io/yuukiiwa/m6anet:1.0"
+conda = "envs/m6anet.yaml"
 
 # ---------------------------------------------------------------------------
 # 53-54. RNA fusion detection (upstream: RNA_FUSIONS_JAFFAL = GET_JAFFAL_REF
@@ -1701,7 +1701,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/curl:7.71.1"
+conda = "envs/curl.yaml"
 
 [[rules]]
 name = "jaffal_ref"
@@ -1760,4 +1760,4 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/jaffa:2.3--hdfd78af_0"
+conda = "envs/jaffa.yaml"
