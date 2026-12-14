@@ -216,8 +216,11 @@ qcat \\
 
 ## Zip fastq files (gzip, as upstream) — qcat 1.1.0 writes .fastq.gz
 ## itself, so only still-uncompressed outputs are gzipped (idempotent).
+## -f: with --rerun a stale .fastq.gz from a previous run is still on
+## disk; plain gzip then exits 1 ("already exists; not overwritten") and
+## set -e fails the rule before the new output is written.
 for f in {config.out_dir}/qcat/fastq/*.fastq; do
-  [ -e "$f" ] && gzip "$f"
+  [ -e "$f" ] && gzip -f "$f"
 done
 """
 
