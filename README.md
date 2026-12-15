@@ -94,11 +94,19 @@ cd oxo-flow-nanoseq
 #      test/fixtures/refs/genome.fa    (reference fasta)
 # 3. preview the plan
 oxo-flow dry-run main.oxoflow
-# 4. run
-oxo-flow run main.oxoflow -j 8
+# 4. run the shipped barcode-only fixture (needs the fixture overrides below)
+oxo-flow run main.oxoflow -j 8 --arg barcode_kit=RBK001 --arg qcat_simple=true
 # 5. run a subset
-oxo-flow run main.oxoflow -t multiqc --samples first:2
+oxo-flow run main.oxoflow -t multiqc --samples first:2 --arg barcode_kit=RBK001 --arg qcat_simple=true
 ```
+
+The shipped fixture carries RBK001 barcodes but no nanopore adapters, so
+qcat's test-only `--simple` path is needed to classify its reads. Those
+overrides live in one place, [`test/fixtures/fixture.args`](test/fixtures/fixture.args)
+(`--arg barcode_kit=RBK001 --arg qcat_simple=true`), and are used by
+`test/run.sh`. The workflow defaults themselves follow upstream:
+`barcode_kit = "Auto"` and `qcat_simple = false` (adapter-aware EPI2ME
+model). For real adapter-containing reads, leave the defaults alone.
 
 Configuration overrides mirror the upstream CLI flags, e.g.
 `oxo-flow run main.oxoflow protocol=cDNA skip_bigwig=true` (any `[config]`
@@ -135,7 +143,7 @@ mirror the upstream modules byte-for-byte under each branch's parameters.
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | SAMPLESHEET_CHECK | `samplesheet_check` | python 3.8.3 | identical command (`check_samplesheet.py`, `not_changed` path arg) |
-| QCAT | `qcat` | qcat 1.1.0 | identical command (`-f`, `-b`, `--kit`, `--min-score`, zcat preamble, gzip); runs once on `input_path`. Plus `--simple` when `qcat_simple=true` (the shipped fixture is barcode-only; the upstream adapter-aware EPI2ME model scores it below `--min-score`). Declared outputs are the ported barcode set `barcode01/02` (upstream emits `fastq/*.fastq.gz` dynamically) |
+| QCAT | `qcat` | qcat 1.1.0 | identical command (`-f`, `-b`, `--kit`, `--min-score`, zcat preamble, gzip); runs once on `input_path`. Defaults match upstream (`barcode_kit = "Auto"`, `qcat_simple = false` → no `--simple`, adapter-aware EPI2ME model). The shipped barcode-only fixture passes the test-only `--simple` via `test/fixtures/fixture.args` (`--arg barcode_kit=RBK001 --arg qcat_simple=true`; upstream has no `--simple`) because the adapter-aware model scores its reads below `--min-score`. Declared outputs are the ported barcode set `barcode01/02` (upstream emits `fastq/*.fastq.gz` dynamically) |
 | NANOPLOT | `nanoplot` | NanoPlot 1.41.0 | identical command (`-t N --fastq`); upstream publishes all samples' fixed-named `NanoPlot-report.html` into one dir (silently clobbering) — the port isolates each sample in `nanoplot/<barcode>/` |
 | FASTQC | `fastqc` | fastqc 0.11.9 | identical command incl. the symlink-rename preamble; per-sample `<barcode>_fastqc.{html,zip}` |
 | GET_CHROM_SIZES | `get_chrom_sizes` | samtools 1.13 | identical (`samtools faidx` + `cut -f 1,2`); upstream conda pin says samtools=1.10, container is 1.13 — port pins the container tag |
@@ -198,7 +206,7 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (image tag 1.0 has no bioconda build) | `!skip_m6anet` (same branch gate) |
 | M6ANET_INFERENCE | `m6anet_inference` | m6anet 2.0.2 (same deviation) | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
 | BAM_RENAME | `bam_rename` | sed 4.7.0 (shell-only container) | `skip_alignment && sample_bams != ""`; comma-separated `sample_bams` split via expand_inputs and linked to the barcode names, `[ ! -f ] && ln -s` like upstream |
-| GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (browser UA; see Deviations 5); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or tar.gz (idempotent extraction into `results/jaffal/for_jaffal/`, safe under parallel samples), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` and moves `*.fasta *.csv` to `results/jaffal/` |
+| GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (bounded retry/timeout + staged non-empty check; see Deviations 11); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or tar.gz (idempotent extraction into `results/jaffal/for_jaffal/`, safe under parallel samples), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` and moves `*.fasta *.csv` to `results/jaffal/` |
 
 ### Not ported (remainder)
 
@@ -253,14 +261,24 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 11. **jaffal reference handling**: upstream splits the figshare bundle across
     GET_JAFFAL_REF → UNTAR → JAFFAL with the tar.gz flowing through channels.
     The port merges this into two rules: `get_jaffal_ref` downloads the
-    1.9 GB bundle only when `jaffal_ref_dir == ""` (a browser UA is required —
-    curl's default UA gets HTTP 403 from figshare's CDN), and `jaffal_ref`
-    accepts `jaffal_ref_dir` as a pre-extracted directory or a tar.gz with an
-    idempotent extraction guard (JAFFAL.groovy sentinel) so parallel sample
-    instances never re-extract or clobber the ~4.5 GB unpacked tree. The
-    `bpipe run -p refBase=… JAFFAL.groovy` invocation is verbatim upstream.
-    Note: the upstream module declares container `jaffa:2.3`; the JAFFAL
-    stages banner reports jaffa 2.0 — cosmetic only.
+    1.9 GB bundle only when `jaffal_ref_dir == ""` (bounded `curl -fL` with
+    retries, connect/max timeouts, a staged temp file and a non-empty check;
+    figshare redirects to a short-lived signed S3 URL — HEAD probes of that
+    URL return 403 while a normal GET with curl's default UA succeeds), and
+    `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or a
+    tar.gz with an idempotent extraction guard (JAFFAL.groovy sentinel) so
+    parallel sample instances never re-extract or clobber the ~4.5 GB
+    unpacked tree. The `bpipe run -p refBase=… JAFFAL.groovy` invocation is
+    verbatim upstream. Note: the upstream module declares container
+    `jaffa:2.3`; the JAFFAL stages banner reports jaffa 2.0 — cosmetic only.
+12. **qcat fixture overrides**: upstream nf-core/nanoseq 3.1.0 has no
+    `--simple` option; the port adds `qcat_simple` (default `false` →
+    upstream adapter-aware EPI2ME behaviour). The shipped barcode-only
+    fixture needs qcat's test-only `--simple` and the RBK001 kit; those
+    overrides live in `test/fixtures/fixture.args`
+    (`--arg barcode_kit=RBK001 --arg qcat_simple=true`), not in the
+    `[config]` defaults. The static MultiQC workflow summary reflects the
+    defaults (`Barcode Kit: Auto`), not per-run CLI overrides.
 
 ## Test
 
@@ -268,16 +286,31 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 bash test/run.sh
 ```
 
-Runs `validate` + `lint` + a `dry-run` plan check (and an expanded-command
-wildcard check) against the checked-in fixtures — the same gate CI runs on
-every push.
+Runs cheap offline assertions (`test/check_port.py`: upstream defaults vs
+fixture overrides, README consistency, strict pipeline shells, metadata
+inventory), then `validate` + `lint` + `dry-run` plan checks with both the
+default config and `test/fixtures/fixture.args`, plus expanded-command
+checks — the same gate CI runs on every push.
+
+Bench profile coverage: the live bench runs the default `protocol = DNA`
+path with its host profile args (`--arg barcode_kit=RBK001
+--arg qcat_simple=true --arg skip_fusion_analysis=true`). The fusion
+branch (JAFFAL, cDNA/directRNA only) is **not live-covered**: it is gated
+off on the DNA path, the bench profile sets `skip_fusion_analysis=true`,
+and the figshare reference bundle is not staged. The upstream-faithful qcat
+Auto + EPI2ME path is also not exercised by the barcode-only fixture (its
+reads carry no nanopore adapter).
 
 ## Live verification
 
 Latest full-pipeline live runs: bioinfo-wsx (Docker, oxo-flow 0.20.1 +
 PR #11 re-run-loop fix; 2026-09-25) and earlier tx-ubuntu (oxo-flow 0.15.0
 + PR #187/#192 engine). Second consecutive run after the fix is all-skip:
-0 re-runs, 89 skipped, no "missing intermediate inputs" lines.
+0 re-runs, 89 skipped, no "missing intermediate inputs" lines. The live
+bench (csu-bioinfo, slurm mode) runs the default DNA path on the shipped
+fixture with the fixture overrides and `skip_fusion_analysis=true` as
+documented under Test; fusion and the adapter-aware qcat path are not
+live-covered.
 
 | Run | Status | Notes |
 |---|---|---|
@@ -287,9 +320,9 @@ PR #11 re-run-loop fix; 2026-09-25) and earlier tx-ubuntu (oxo-flow 0.15.0
 | nanolyse branch | ✅ live-verified | checked-in lambda fixture replaces the upstream download |
 | cDNA/directRNA quantification (bambu/stringtie2) | ⚠️ tool-execution verified | bambu/stringtie2 execute with the checked-in `mini.gtf`; the 60-read fixture's reads align to the `real_read_*` contigs, not the annotated chr1 region, so bambu's read filtering legitimately fails on zero-overlap data — a follow-up fixture (reads over the annotated transcripts) would close this to full PASS |
 
-Mini-fixture degeneracy: barcode02/barcode05 carry a single read each;
-sniffles (SV calling) requires more reads than that, so the SV run uses
-`--samples barcode01`. Real data takes the verbatim upstream path.
+Mini-fixture note: the 60-read fixture carries 30 reads each for barcode01
+and barcode02; variant/SV live checks still use `--samples barcode01`. Real
+data takes the verbatim upstream path.
 
 ## License
 

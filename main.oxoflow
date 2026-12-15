@@ -51,20 +51,25 @@ input_path = "test/fixtures/raw/sample.fastq.gz"
 # -- Protocol (upstream: --protocol; mandatory upstream, one of DNA/cDNA/directRNA)
 protocol = "DNA"
 # -- Demultiplexing (upstream defaults)
-# RBK001 matches the shipped barcoded fixture (qcat Auto-detection needs
-# at least two distinct barcodes to guess the kit; the explicit kit makes
-# the test path deterministic).
-barcode_kit = "RBK001"
+# Upstream declares barcode_kit = null and resolves it to "Auto" when
+# demultiplexing is on; the default path therefore lets qcat detect the kit.
+# The shipped barcode-only fixture has no nanopore adapters and runs with
+# the RBK001 overrides `--arg barcode_kit=RBK001 --arg qcat_simple=true`
+# (kept in test/fixtures/fixture.args and mirrored in the bench host's
+# etc/profiles/oxo-flow-nanoseq.args; see README "Test").
+barcode_kit = "Auto"
 qcat_min_score = 60
 qcat_detect_middle = false
-# -- Barcode-only demultiplexing (qcat --simple; upstream always uses the
-#    adapter-aware EPI2ME model). The shipped fixture carries the RBK001
-#    barcode at the read 5' end but no nanopore adapter, so the EPI2ME
-#    model scores it below --min-score (live: 53/60 reads 'none', only
-#    5+1 assigned). qcat's --simple kit-table lookup classifies all
-#    30+30. Real adapter-containing reads should set this false to keep
-#    the upstream EPI2ME behaviour.
-qcat_simple = true
+# -- Barcode-only demultiplexing (qcat --simple). Upstream nf-core/nanoseq
+#    3.1.0 has no such option and always runs the adapter-aware EPI2ME
+#    model, so the upstream-faithful default is false (no --simple).
+#    qcat's --simple is marked "only for testing purposes"; it matches bare
+#    barcode sequences against its standard table (ignoring --kit). The
+#    shipped fixture carries the RBK001 barcodes at the read 5' end but no
+#    adapter, so the EPI2ME model scores 53/60 reads 'none' (5+1 assigned)
+#    while --simple classifies all 30+30. Set qcat_simple=true only for
+#    such barcode-only test reads; real adapter-containing reads keep false.
+qcat_simple = false
 skip_demultiplexing = false
 # -- Raw read cleaning (upstream default: off). Upstream downloads the
 #    lambda genome when --nanolyse_fasta is unset (GET_NANOLYSE_FASTA);
@@ -199,7 +204,8 @@ zcat {config.input_path} > unzipped.fastq
 FILE=unzipped.fastq
     ;;
 esac
-## --simple only when requested for barcode-only reads (see qcat_simple);
+## --simple only for barcode-only fixture reads (qcat_simple=true; upstream
+## has no such flag and uses the adapter-aware EPI2ME model)
 ## --detect-middle only when requested (upstream: params.qcat_detect_middle)
 SIMPLE=""
 [ "{config.qcat_simple}" = "true" ] && SIMPLE="--simple"
@@ -244,6 +250,7 @@ output = [
 description = "FastQ QC with NanoPlot"
 when = "!config.skip_qc && !config.skip_nanoplot"
 shell = """
+set -euo pipefail
 mkdir -p {config.out_dir}/nanoplot/{sample}
 NanoPlot \\
     -t {threads} \\
@@ -261,8 +268,13 @@ NanoPlot \\
 # and no NanoPlot-data.tsv.gz for small inputs (verified in the pinned
 # container) — the data tsv is not a declared output. Guard the move:
 # a bare glob made a failed NanoPlot (broken env import) surface as a
-# puzzling `mv: cannot stat ... NanoPlot_*.log`.
-np_log=$(ls {config.out_dir}/nanoplot/{sample}/NanoPlot_*.log 2>/dev/null | head -n1)
+# puzzling `mv: cannot stat ... NanoPlot_*.log`. Resolve the glob with a
+# shell loop (no `ls | head` pipeline whose SIGPIPE/exit status was
+# masked).
+np_log=""
+for f in {config.out_dir}/nanoplot/{sample}/NanoPlot_*.log; do
+    if [ -e "$f" ]; then np_log="$f"; break; fi
+done
 [ -n "$np_log" ] || { echo "NanoPlot wrote no NanoPlot_*.log in {config.out_dir}/nanoplot/{sample}" >&2; exit 1; }
 mv "$np_log" {output[1]}
 """
@@ -287,6 +299,7 @@ output = [
 description = "FastQ QC with FastQC"
 when = "!config.skip_qc && !config.skip_fastqc"
 shell = """
+set -euo pipefail
 ## Upstream renames the read to <prefix>.fastq.gz before QC so MultiQC
 ## sees per-sample names
 printf "%s %s\\n" {input[0]} {sample}.fastq.gz | while read old_name new_name; do
@@ -646,12 +659,25 @@ output = ["{config.out_dir}/minimap2/bigwig/{sample}.bedGraph"]
 description = "Convert BAM to BEDGraph with bedtools genomecov"
 when = "!config.skip_alignment && !config.skip_bigwig"
 shell = """
+## Fail closed on both sides of the upstream pipeline (bedtools genomecov
+## | bedtools sort): without pipefail a failing genomecov still let sort
+## exit 0 and leave a 0-byte bedGraph that satisfied the output check (the
+## downstream bedGraphToBigWig then aborted with 'needLargeMem: trying to
+## allocate 0 bytes'). Stage to a temp file in the output directory, check
+## it is non-empty, then publish atomically.
+set -euo pipefail
+out={config.out_dir}/minimap2/bigwig/{sample}.bedGraph
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 bedtools \\
     genomecov \\
     -split \\
     -ibam {input[0]} \\
     -bg \\
-    | bedtools sort > {config.out_dir}/minimap2/bigwig/{sample}.bedGraph
+    | bedtools sort > "$tmp"
+[ -s "$tmp" ] || { echo "bedtools genomecov produced an empty bedGraph for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -787,7 +813,17 @@ output = [
 description = "Remove contaminant DNA reads with NanoLyse"
 when = "config.run_nanolyse"
 shell = """
-gunzip -c {input[0]} | NanoLyse -r {input[1]} | gzip > {config.out_dir}/nanolyse/{sample}.fastq.gz
+## Upstream pipeline (gunzip -c | NanoLyse | gzip): strict pipefail plus
+## staged non-empty output so an upstream tool failure cannot leave a
+## valid-looking empty/partial fastq.gz (gated branch).
+set -euo pipefail
+out={config.out_dir}/nanolyse/{sample}.fastq.gz
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+gunzip -c {input[0]} | NanoLyse -r {input[1]} | gzip > "$tmp"
+[ -s "$tmp" ] || { echo "NanoLyse produced an empty fastq for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 mv NanoLyse.log {config.out_dir}/nanolyse/{sample}.nanolyse.log
 """
 
@@ -961,12 +997,21 @@ output = ["{config.out_dir}/minimap2/bigbed/{sample}.bed12"]
 description = "Convert BAM to BED12 with bedtools bamtobed"
 when = '!config.skip_alignment && !config.skip_bigbed && (config.protocol == "directRNA" || config.protocol == "cDNA")'
 shell = """
+## Same masking class as bedtools_genomecov: strict pipeline + staged
+## non-empty output published atomically (gated branch; fixed together).
+set -euo pipefail
+out={config.out_dir}/minimap2/bigbed/{sample}.bed12
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 bedtools \\
     bamtobed \\
     -bed12 \\
     -cigar \\
     -i {input[0]} \\
-    | bedtools sort > {config.out_dir}/minimap2/bigbed/{sample}.bed12
+    | bedtools sort > "$tmp"
+[ -s "$tmp" ] || { echo "bedtools bamtobed produced an empty BED12 for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -1700,7 +1745,27 @@ output = ["{config.out_dir}/jaffal/for_jaffal.tar.gz"]
 description = "Download the JAFFA reference bundle from figshare"
 when = 'config.protocol != "DNA" && !config.skip_fusion_analysis && config.jaffal_ref_dir == ""'
 shell = """
-curl -L https://ndownloader.figshare.com/files/28168755 -o {output[0]}
+## Bounded, fail-closed download: figshare redirects to a short-lived signed
+## S3 URL, so retry transient failures with explicit connect/max timeouts;
+## -f turns HTTP errors into nonzero exits. Download to a temp file and
+## publish atomically only after a non-empty check so a truncated/empty
+## bundle never becomes the declared output.
+set -euo pipefail
+out={output[0]}
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+curl \\
+    -fL \\
+    --retry 3 \\
+    --retry-delay 5 \\
+    --retry-connrefused \\
+    --connect-timeout 30 \\
+    --max-time 3600 \\
+    --output "$tmp" \\
+    https://ndownloader.figshare.com/files/28168755
+[ -s "$tmp" ] || { echo "JAFFAL reference download produced an empty file" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
