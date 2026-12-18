@@ -366,6 +366,67 @@ def main():
     check("/opt/" not in wf_text and "/usr/local/" not in wf_text,
           "main.oxoflow still contains an absolute container path")
 
+    # 9. Audit-B findings: SV sort compression/rerun, bam_rename barcode
+    # derivation + symlink refresh, jaffal_ref scratch/lock/output mapping,
+    # nanolyse output-only marking, multiqc quoting, scratch isolation.
+    for rule in ("sniffles_sort_vcf", "cutesv_sort_vcf"):
+        sh = rules.get(rule, "")
+        for needle in ("set -euo pipefail", "--output-type z", "--temp-dir",
+                       'magic=$(od', "1f8b", 'rm -f "$out"',
+                       'tmp="${out}.tmp.$$"', 'mv -f "$tmp" "$out"'):
+            check(needle in sh,
+                  "rule %s missing audit-B guard %r" % (rule, needle))
+    for rule in ("sniffles_tabix_vcf", "cutesv_tabix_vcf",
+                 "medaka_tabix_vcf", "deepvariant_tabix_vcf",
+                 "deepvariant_tabix_gvcf"):
+        sh = rules.get(rule, "")
+        check("set -euo pipefail" in sh and "tabix -f" in sh,
+              "rule %s must be strict and use tabix -f for rerun" % rule)
+    bn = rules.get("bam_rename", "")
+    for needle in ("set -euo pipefail", 'rm -f "$out"', 'ln -s "$abs" "$out"',
+                   "readlink", "sample_bams", "entries for",
+                   "samples_list", "{sample}.bam"):
+        check(needle in bn, "bam_rename missing audit-B guard %r" % needle)
+    check("barcode01.bam" not in bn and "barcode02.bam" not in bn,
+          "bam_rename still hard-codes barcode01/02 outputs")
+    check(re.search(r'(?ms)name = "bam_rename".*?output = \[\s*"\{config\.out_dir\}/minimap2/\{sample\}\.bam",?\s*\]', wf_text) is not None,
+          "bam_rename must derive per-sample output paths from {sample}")
+    jf = rules.get("jaffal_ref", "")
+    for needle in ("mktemp -d", "flock -w", "--strip-components 1",
+                   "jaffa_results.fasta", "jaffa_results.csv",
+                   'cp "$WORK/jaffa_results.fasta"',
+                   "$OUT/{sample}.fasta", 'rm -f "$OUT_FASTA" "$OUT_CSV"'):
+        check(needle in jf, "jaffal_ref missing audit-B guard %r" % needle)
+    check("mv *.fasta *.csv" not in jf,
+          "jaffal_ref still uses shared-cwd mv *.fasta *.csv")
+    check(re.search(r'(?ms)name = "jaffal_ref".*?optional = "any"', wf_text) is not None,
+          "jaffal_ref must set optional = \"any\" for the user-supplied branch")
+    check(re.search(r'(?ms)name = "jaffal_ref".*?depends_on = \["get_jaffal_ref"\]', wf_text) is None,
+          "jaffal_ref depends_on get_jaffal_ref prunes the user-supplied branch")
+    nj = rules.get("nanolyse", "")
+    for needle in ("--logfile", "output-only", "tmp_log"):
+        check(needle in nj, "nanolyse missing audit-B guard %r" % needle)
+    check("mv NanoLyse.log" not in nj,
+          "nanolyse still moves shared-cwd NanoLyse.log")
+    mq = rules.get("multiqc", "")
+    for needle in ("set -euo pipefail", 'rm -rf "$OUT"',
+                   "TITLE_ARGS=(", "CONFIG_ARGS=("):
+        check(needle in mq, "multiqc missing audit-B guard %r" % needle)
+    check('ARGS="--title' not in mq,
+          "multiqc still builds a word-split title string")
+    for rule in ("sniffles", "cutesv"):
+        sh = rules.get(rule, "")
+        check("set -euo pipefail" in sh and "mktemp -d" in sh,
+              "rule %s must isolate per-sample scratch with mktemp" % rule)
+    check('"$work/"' in rules.get("cutesv", ""),
+          "cutesv must pass a private work_dir positional argument")
+    check('rm -f "$out"' in rules.get("get_jaffal_ref", ""),
+          "get_jaffal_ref must clear stale output before download")
+    check("test/test_branch_rules.py" in read(RUN_SH),
+          "test/run.sh must run the executable branch tests")
+    for needle in ("--output-type z", "output-only", "test_branch_rules.py"):
+        check(needle in readme, "README must document audit-B fix %r" % needle)
+
     if errors:
         print("offline checks FAILED:")
         for err in errors:

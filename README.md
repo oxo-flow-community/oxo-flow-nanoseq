@@ -298,23 +298,23 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 
 | Upstream process/rule | oxo-flow rule | Tool (version) | Gate / notes |
 |---|---|---|---|
-| NANOLYSE | `nanolyse` | NanoLyse 1.2.0 | `run_nanolyse`; `gunzip -c \| NanoLyse -r <ref> \| gzip`; reference = checked-in `test/fixtures/refs/lambda.fasta.gz` (upstream downloads it via GET_NANOLYSE_FASTA) |
+| NANOLYSE | `nanolyse` | NanoLyse 1.2.0 | `run_nanolyse`; `gunzip -c \| NanoLyse -r <ref> --logfile <per-sample log> \| gzip`; reference = checked-in `test/fixtures/refs/lambda.fasta.gz` (upstream downloads it via GET_NANOLYSE_FASTA); **output-only side branch** — writes `results/nanolyse/` and emits a runtime warning; downstream QC/alignment keep consuming qcat reads (see Deviation 1) |
 | GRAPHMAP2_INDEX | `graphmap2_index` | graphmap 0.6.3 | `aligner == "graphmap2"`; `-x rnaseq`/`--gtf` conditionals preserved (non-DNA protocols) |
 | GRAPHMAP2_ALIGN | `graphmap2_align` | graphmap 0.6.3 | same gate; `--extcigar`; publishes into `results/minimap2/` (see Deviations) |
 | SAMTOOLS_SORT_INDEX | `samtools_sort_index` | samtools 1.16.1 | `call_variants` — upstream runs this combined sort+index instead of the separate rules in the VC branch; `-m 512M` (see Deviations) |
 | MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 (conda env `envs/medaka.yaml`: PyPI cp38 wheel + TF 2.2.2; era-matched bioconda deps) | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
-| TABIX_BGZIP (as MEDAKA_BGZIP_VCF) | `medaka_bgzip_vcf` | tabix 1.11 | same gate |
-| TABIX_TABIX (as MEDAKA_TABIX_VCF) | `medaka_tabix_vcf` | tabix 1.11 | same gate |
-| DEEPVARIANT | `deepvariant` | DeepVariant 1.4.0 (conda env `envs/deepvariant.yaml`: official prebuilt binaries + WGS model, TF 2.7.0) | `variant_caller == "deepvariant"`; upstream module is docker-only; `run_deepvariant --model_type WGS --num_shards=N` |
-| DEEPVARIANT_TABIX_VCF | `deepvariant_tabix_vcf` | tabix 1.11 | same gate |
-| DEEPVARIANT_TABIX_GVCF | `deepvariant_tabix_gvcf` | tabix 1.11 | same gate |
-| PEPPER_MARGIN_DEEPVARIANT | `pepper_margin_deepvariant` | PEPPER r0.8 + Margin 69f6fff + DeepVariant 1.3.0 (conda env `envs/pepper.yaml`; CPU-only, built from pinned source/binaries/models) | `variant_caller == "pepper_margin_deepvariant"`; `-g` honored via `deepvariant_gpu` but the env is CPU-only (see Deviations) |
-| SNIFFLES | `sniffles` | sniffles 1.0.12 | `call_variants && protocol == DNA && !skip_sv && structural_variant_caller == "sniffles"`; `-m -v -t` |
-| BCFTOOLS_SORT (as SNIFFLES_SORT_VCF) | `sniffles_sort_vcf` | bcftools 1.16 | same gate |
-| TABIX_TABIX (as SNIFFLES_TABIX_VCF) | `sniffles_tabix_vcf` | tabix 1.11 | same gate |
-| CUTESV | `cutesv` | cutesv 1.0.12 | `structural_variant_caller == "cutesv"`; `cuteSV bam fasta vcf . --threads --sample --genotype` |
-| BCFTOOLS_SORT (as CUTESV_SORT_VCF) | `cutesv_sort_vcf` | bcftools 1.16 | same gate |
-| TABIX_TABIX (as CUTESV_TABIX_VCF) | `cutesv_tabix_vcf` | tabix 1.11 | same gate |
+| TABIX_BGZIP (as MEDAKA_BGZIP_VCF) | `medaka_bgzip_vcf` | tabix 1.11 | same gate; staged output + gzip-magic validation + stale cleanup |
+| TABIX_TABIX (as MEDAKA_TABIX_VCF) | `medaka_tabix_vcf` | tabix 1.11 | same gate; `tabix -f` + strict shell |
+| DEEPVARIANT | `deepvariant` | DeepVariant 1.4.0 (conda env `envs/deepvariant.yaml`: official prebuilt binaries + WGS model, TF 2.7.0) | `variant_caller == "deepvariant"`; upstream module is docker-only; `run_deepvariant --model_type WGS --num_shards=N`; clears stale outputs/intermediates and validates both outputs |
+| DEEPVARIANT_TABIX_VCF | `deepvariant_tabix_vcf` | tabix 1.11 | same gate; `tabix -f` + strict shell |
+| DEEPVARIANT_TABIX_GVCF | `deepvariant_tabix_gvcf` | tabix 1.11 | same gate; `tabix -f` + strict shell |
+| PEPPER_MARGIN_DEEPVARIANT | `pepper_margin_deepvariant` | PEPPER r0.8 + Margin 69f6fff + DeepVariant 1.3.0 (conda env `envs/pepper.yaml`; CPU-only, built from pinned source/binaries/models) | `variant_caller == "pepper_margin_deepvariant"`; `-g` honored via `deepvariant_gpu` but the env is CPU-only (see Deviations); strict shell + output validation (wrapper still owns stale-intermediate cleanup) |
+| BCFTOOLS_SORT (as SNIFFLES_SORT_VCF) | `sniffles_sort_vcf` | bcftools 1.16 | same gate; explicit `--output-type z` (BGZF), private `--temp-dir`, staged atomic output + gzip-magic validation for `--rerun`; upstream 3.1.0's vendored module omitted `--output-type z` |
+| TABIX_TABIX (as SNIFFLES_TABIX_VCF) | `sniffles_tabix_vcf` | tabix 1.11 | same gate; `tabix -f` (stale-index overwrite on `--rerun`) + strict shell |
+| SNIFFLES | `sniffles` | sniffles 1.0.12 | `call_variants && protocol == DNA && !skip_sv && structural_variant_caller == "sniffles"`; `-m -v -t`; per-sample `mktemp -d` scratch cwd so Sniffles temp files never race in the shared workdir; staged output |
+| CUTESV | `cutesv` | cutesv 1.0.12 | `structural_variant_caller == "cutesv"`; `cuteSV bam fasta vcf <private work_dir> --threads --sample --genotype`; per-sample `mktemp -d` signature/work dir (no shared-cwd `INS.sigs`/`DEL.sigs` race); staged output |
+| BCFTOOLS_SORT (as CUTESV_SORT_VCF) | `cutesv_sort_vcf` | bcftools 1.16 | same gate; explicit `--output-type z`, private `--temp-dir`, staged atomic output + gzip-magic validation |
+| TABIX_TABIX (as CUTESV_TABIX_VCF) | `cutesv_tabix_vcf` | tabix 1.11 | same gate; `tabix -f` + strict shell |
 | BEDTOOLS_BAMBED | `bedtools_bamtobed` | bedtools 2.29.2 | `!skip_bigbed && protocol cDNA/directRNA` (upstream module `when` — never on the DNA path) |
 | UCSC_BED12TOBIGBED | `ucsc_bed12tobigbed` | ucsc-bedtobigbed 377 | same gate |
 | BAMBU | `bambu` | bioconductor-bambu 3.0.8 | `protocol != DNA && !skip_quantification && quantification_method == "bambu"`; gathers all sample BAMs via expand_inputs; upstream `bin/run_bambu.r` verbatim |
@@ -328,8 +328,8 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | XPORE_DIFFMOD | `xpore_diffmod` | xpore 2.1 | same gate; upstream `bin/create_yml.py` verbatim; depends_on dataprep dir |
 | M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (image tag 1.0 has no bioconda build) | `!skip_m6anet` (same branch gate) |
 | M6ANET_INFERENCE | `m6anet_inference` | m6anet 2.0.2 (same deviation) | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
-| BAM_RENAME | `bam_rename` | sed 4.7.0 (shell-only container) | `skip_alignment && sample_bams != ""`; comma-separated `sample_bams` split via expand_inputs and linked to the barcode names, `[ ! -f ] && ln -s` like upstream |
-| GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (bounded retry/timeout + staged non-empty check; see Deviations 11); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or tar.gz (idempotent extraction into `results/jaffal/for_jaffal/`, safe under parallel samples), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` and moves `*.fasta *.csv` to `results/jaffal/` |
+| BAM_RENAME | `bam_rename` | sed 4.7.0 (shell-only container) | `skip_alignment && sample_bams != ""`; fans out per sample from `samples_list`, pairs each barcode with its `sample_bams` entry (sorted `samples_list` order, count/missing/empty checks), links absolute targets unconditionally so reruns with a changed list replace stale/broken links; declared outputs are `{config.out_dir}/minimap2/{sample}.bam` |
+| GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (bounded retry/timeout + staged non-empty check + stale cleanup; see Deviations 11); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or archive (locked atomic extraction mirroring upstream UNTAR's single-top-level strip into `results/jaffal/for_jaffal/`), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` in a per-sample `mktemp -d` cwd and maps `jaffa_results.fasta/.csv` to `results/jaffal/<sample>.{fasta,csv}`; `optional = "any"` keeps the user-supplied branch runnable when `get_jaffal_ref` is skipped |
 
 ### Not ported (remainder)
 
@@ -340,19 +340,26 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 
 ### Deviations from upstream
 
-1. **Nanolyse channel**: upstream NANOLYSE replaces the demultiplexed-reads
-   channel, so every downstream process consumes NanoLyse-filtered reads.
-   oxo-flow has no channel reassignment — `nanolyse` writes filtered reads to
-   `results/nanolyse/` and the downstream chain keeps consuming the
-   demultiplexed reads.
+1. **Nanolyse channel (output-only)**: upstream NANOLYSE replaces the
+   demultiplexed-reads channel, so every downstream process consumes
+   NanoLyse-filtered reads. oxo-flow has no channel reassignment — `nanolyse`
+   is therefore an **output-only side branch**: it writes filtered reads and
+   a per-sample log under `results/nanolyse/` (explicit `--logfile`; no
+   shared-cwd `NanoLyse.log`) and emits a runtime warning, while the
+   downstream QC/alignment chain keeps consuming the demultiplexed qcat
+   reads. Enabling `run_nanolyse=true` does not decontaminate alignment or
+   assembly inputs.
 2. **graphmap2 namespace**: upstream publishes graphmap2 outputs under
    `results/graphmap2/`; the port writes the graphmap2 index and SAMs into
    `results/minimap2/` so the shared downstream chain (view/sort/index/stats)
    needs no duplicate rules. Commands are unchanged.
 3. **`bam_suffix` mechanic**: the alignment branch sorts to
    `<barcode>.sorted.bam`; the `skip_alignment` branch links user BAMs as
-   `<barcode>.bam`. `bam_suffix` (default `.sorted.bam`) lets the
-   quantification and modification rules target either naming scheme.
+   `<barcode>.bam` (per-sample `bam_rename`; `sample_bams` is paired in
+   sorted `samples_list` order and stale links are replaced on rerun).
+   `bam_suffix` (default `.sorted.bam`) lets the quantification and
+   modification rules target either naming scheme; set `bam_suffix=.bam`
+   when a downstream rule consumes the pre-aligned links.
 4. **DESEQ2/DEXSEQ same-output pairs**: upstream feeds whichever counts
    channel exists (bambu or featureCounts). The port implements two rules per
    tool with the **same output path**, mutually exclusive on
@@ -385,14 +392,23 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     GET_JAFFAL_REF → UNTAR → JAFFAL with the tar.gz flowing through channels.
     The port merges this into two rules: `get_jaffal_ref` downloads the
     1.9 GB bundle only when `jaffal_ref_dir == ""` (bounded `curl -fL` with
-    retries, connect/max timeouts, a staged temp file and a non-empty check;
-    figshare redirects to a short-lived signed S3 URL — HEAD probes of that
-    URL return 403 while a normal GET with curl's default UA succeeds), and
-    `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or a
-    tar.gz with an idempotent extraction guard (JAFFAL.groovy sentinel) so
-    parallel sample instances never re-extract or clobber the ~4.5 GB
-    unpacked tree. The `bpipe run -p refBase=… JAFFAL.groovy` invocation is
-    verbatim upstream. Note: the upstream module declares container
+    retries, connect/max timeouts, a staged temp file, a non-empty check and
+    stale-output cleanup; figshare redirects to a short-lived signed S3 URL —
+    HEAD probes of that URL return 403 while a normal GET with curl's default
+    UA succeeds), and `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted
+    directory or an archive. Archive extraction mirrors upstream UNTAR's
+    single-top-level-directory strip, runs under an exclusive `flock` (with a
+    portable `mkdir` fallback), extracts to a private staging dir and
+    publishes atomically into `results/jaffal/for_jaffal/`, so parallel sample
+    instances never delete a tree another is reading or multiply the ~4.5 GB
+    unpacked tree. `jaffal_ref` declares `optional = "any"` so the
+    user-supplied branch is not pruned when `get_jaffal_ref` is when-skipped
+    (the auto branch still orders after the download via its declared input).
+    Each sample runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` in a
+    per-sample `mktemp -d` cwd (the shared-cwd `mv *.fasta *.csv` race is
+    gone) and maps the fixed `jaffa_results.fasta/.csv` files to the declared
+    `results/jaffal/<sample>.{fasta,csv}` outputs, with stale sample outputs
+    cleared at start. Note: the upstream module declares container
     `jaffa:2.3`; the JAFFAL stages banner reports jaffa 2.0 — cosmetic only.
 12. **qcat fixture overrides**: upstream nf-core/nanoseq 3.1.0 has no
     `--simple` option; the port adds `qcat_simple` (default `false` →
@@ -407,6 +423,14 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     therefore supports `--ont_r9_guppy5_sup` (the workflow default) and fails
     clearly for `--ont_r10_q20`/`--hifi`; those profiles need separate model
     staging if ever enabled.
+14. **Per-sample scratch isolation and strict shells**: `sniffles` and
+    `cuteSV` run in private `mktemp -d` directories (Sniffles temp files and
+    cuteSV signature files no longer land in the shared workflow cwd);
+    `jaffal_ref` runs bpipe in a per-sample `mktemp -d`; `nanolyse` names its
+    log explicitly via `--logfile`. Rule shells use `set -euo pipefail`,
+    clear rule-scoped stale outputs before writing, stage outputs atomically,
+    and validate non-empty outputs / clear failures. These guards are
+    covered by executable branch tests (`test/test_branch_rules.py`).
 
 ## Test
 
@@ -419,9 +443,56 @@ fixture overrides, README consistency, strict pipeline shells, metadata
 inventory, structural env pin/closure checks, helper hardening guards), then
 `test/test_pepper_wrapper.py` (fake-tool wrapper tests covering success,
 rerun failure injection with stale outputs, shell-metacharacter rejection and
-clear R10 failure), then `validate` + `lint` + `dry-run` plan checks with
-both the default config and `test/fixtures/fixture.args`, plus
-expanded-command checks — the same gate CI runs on every push.
+clear R10 failure), then `test/test_pepper_setup.py`, then
+`test/test_branch_rules.py` (described below), then `validate` + `lint` +
+`dry-run` plan checks with both the default config and
+`test/fixtures/fixture.args`, plus expanded-command checks — the same gate CI
+runs on every push.
+
+### Executable branch tests (`test/test_branch_rules.py`)
+
+`test/test_branch_rules.py` renders every rule's **real expanded shell** from
+`main.oxoflow` with engine `debug` (per-scenario config overrides), then
+executes all **54/54 rules** in isolated sandboxes with deterministic
+boundary stubs (`test/stub_tools.py` on PATH). Every gated branch is enabled
+and run: default DNA path, graphmap2, genomic BigBed/BigWig, `samtools_sort_index`,
+medaka, DeepVariant (VCF + gVCF), PEPPER-Margin-DeepVariant (`-g` off/on),
+Sniffles + cuteSV (with parallel sample instances), `bam_rename`, NanoLyse,
+bambu + stringtie2/DESeq2/DEXSeq pairs, nanopolish/xPore/m6anet, and JAFFAL
+(user directory, user archive, auto-download, and missing-sentinel failures).
+The stubs model boundary contracts rather than scientific algorithms
+(e.g. `bcftools sort` requires `--output-type z` and emits sorted BGZF;
+`tabix` rejects uncompressed VCF and refuses to overwrite an existing index
+without `-f`; `cuteSV` requires a private work_dir; `bpipe` writes fixed
+`jaffa_results.*` names). Tests assert real outputs, numeric values, rerun
+idempotency, failure injection with pre-existing stale outputs, and
+clear error messages; a final execution-coverage assertion checks the
+metadata rule inventory was fully executed. Engine `dry-run --json` gates
+are separately asserted for every branch/gate combination. Boundary stubs
+are labeled as such; real-tool checks (`test/test_real_tools.py`, run on the
+bench host with existing envs) cover the tools whose environment is
+available there (bcftools/tabix, NanoLyse, bpipe, plus PEPPER env smoke),
+and are not part of the stubbed pass count.
+
+Audit-B validation run (2026-12-18):
+- Local (macOS arm64, oxo-flow 0.36.1): `bash test/run.sh` PASS — offline
+  checks, PEPPER wrapper/setup tests, 54/54 rule shells executed with
+  boundary stubs + all plan gates, validate/lint/dry-run.
+- Bench host csu-bioinfo (`hpc-login01`, oxo-flow `0.36.1+b6702d36`):
+  `bash test/run.sh` PASS with the same 54/54 stub-executed coverage and plan
+  gates. `OXO=$HOME/oxo-bench/engine/oxo-flow python3 test/test_real_tools.py`
+  PASS (real pinned envs, no env builds): bcftools 1.16 + tabix 1.11/1.25 on
+  Sniffles/cuteSV sort (BGZF, numeric POS sorted `10,30`, `tabix -f`
+  overwrite), medaka bgzip/tabix, NanoLyse 1.2.0 output-only branch (real
+  cleaned fastq + per-sample logs, no shared `NanoLyse.log`), real bpipe +
+  real tar extraction for the JAFFAL shell (`pepper-06fa6ecb`
+  `run_pepper_margin_deepvariant --help` smoke also PASS).
+- Not re-executed with real heavy tools (labeled boundary-stub only): full
+  medaka/DeepVariant/PEPPER `call_variant` (no current host env for the
+  nanoseq medaka/DeepVariant specs was available in this run; PEPPER env is
+  present and smoke-tested, full model run not repeated), and the upstream
+  scientific algorithms for all stub-covered tools. No env specs/helper
+  bundles were modified, so PR #22/#23 env hashes and markers are unchanged.
 
 Environment smoke tests were run on the csu-bioinfo bench host (glibc 2.28,
 2026-12-18):

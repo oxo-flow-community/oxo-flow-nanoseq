@@ -73,7 +73,9 @@ qcat_simple = false
 skip_demultiplexing = false
 # -- Raw read cleaning (upstream default: off). Upstream downloads the
 #    lambda genome when --nanolyse_fasta is unset (GET_NANOLYSE_FASTA);
-#    the port ships it as a checked-in fixture.
+#    the port ships it as a checked-in fixture. Output-only side branch:
+#    cleaned reads land in results/nanolyse/, while downstream QC/alignment
+#    still consume the demultiplexed qcat reads (README Deviation 1).
 run_nanolyse = false
 nanolyse_fasta = "test/fixtures/refs/lambda.fasta.gz"
 # -- Alignment
@@ -82,13 +84,15 @@ stranded = false
 skip_alignment = false
 # -- Pre-aligned BAM input (upstream: the samplesheet input_file column
 #    carrying .bam files, used only when --skip_alignment; the port takes a
-#    comma-separated list of bam paths, one per barcode in samples_list
-#    order, linked by the bam_rename rule)
+#    comma-separated list of bam paths, one per barcode in the sorted
+#    samples_list order, linked by the per-sample bam_rename rule)
 sample_bams = ""
 # -- Suffix appended to per-sample bam names wherever rules consume reads:
 #    ".sorted.bam" (alignment branch) or ".bam" (skip_alignment branch,
-#    user bams linked by bam_rename). Mirrors the upstream channel swap
-#    between BAM_SORT_INDEX_SAMTOOLS.out.sortbam and BAM_RENAME.out.bam.
+#    user bams linked as <barcode>.bam by bam_rename; set bam_suffix=.bam
+#    when a downstream quantification/modification rule consumes them).
+#    Mirrors the upstream channel swap between
+#    BAM_SORT_INDEX_SAMTOOLS.out.sortbam and BAM_RENAME.out.bam.
 bam_suffix = ".sorted.bam"
 # -- Reference genome (collapses the samplesheet fasta column; the default
 #    path uses a single reference for all samples, as in the upstream test data)
@@ -136,8 +140,10 @@ nanopolish_fast5 = ""
 # -- RNA fusion analysis (upstream default: on, gated to protocol
 #    cDNA/directRNA; skip_fusion_analysis / jaffal_ref_dir). The reference
 #    bundle is auto-downloaded from figshare when jaffal_ref_dir is unset
-#    (upstream GET_JAFFAL_REF + UNTAR); a user-supplied path is untarred
-#    (.tar.gz/.tgz/.tar) or symlinked (directory) instead, A12-style.
+#    (upstream GET_JAFFAL_REF + UNTAR); a user-supplied path is extracted
+#    (.tar.gz/.tgz/.tar) or used in place (directory) instead. jaffal_ref
+#    is optional="any" so the user-supplied branch runs even when the
+#    download rule is when-skipped.
 skip_fusion_analysis = false
 jaffal_ref_dir = ""
 # -- MultiQC options
@@ -162,10 +168,13 @@ input = ["{config.input}"]
 output = ["{config.out_dir}/pipeline_info/samplesheet.valid.csv"]
 description = "Validate the input samplesheet with check_samplesheet.py"
 shell = """
+set -euo pipefail
+out={config.out_dir}/pipeline_info/samplesheet.valid.csv
+rm -f "$out"
 python3 scripts/check_samplesheet.py \\
     {config.input} \\
     not_changed \\
-    {config.out_dir}/pipeline_info/samplesheet.valid.csv
+    "$out"
 """
 
 [rules.resources]
@@ -195,12 +204,15 @@ shell = """
 ## Abort on the first failing command: the previous revision ended in
 ## `true`, so a qcat crash (live: missing pkg_resources) was reported
 ## COMPLETED and every downstream rule consumed the empty output.
-set -e
+set -euo pipefail
 ## Unzip fastq file (qcat does not support zipped files)
+UNZIPPED=""
+trap '[ -n "$UNZIPPED" ] && rm -f "$UNZIPPED"' EXIT
 FILE={config.input_path}
 case "$FILE" in
   *.gz)
 zcat {config.input_path} > unzipped.fastq
+UNZIPPED=unzipped.fastq
 FILE=unzipped.fastq
     ;;
 esac
@@ -212,6 +224,7 @@ SIMPLE=""
 DETECT_MIDDLE=""
 [ "{config.qcat_detect_middle}" = "true" ] && DETECT_MIDDLE="--detect-middle true"
 mkdir -p {config.out_dir}/qcat/fastq
+rm -f {config.out_dir}/qcat/fastq/*.fastq {config.out_dir}/qcat/fastq/*.fastq.gz
 qcat \\
     -f $FILE \\
     -b {config.out_dir}/qcat/fastq \\
@@ -226,7 +239,7 @@ qcat \\
 ## disk; plain gzip then exits 1 ("already exists; not overwritten") and
 ## set -e fails the rule before the new output is written.
 for f in {config.out_dir}/qcat/fastq/*.fastq; do
-  [ -e "$f" ] && gzip -f "$f"
+  if [ -e "$f" ]; then gzip -f "$f"; fi
 done
 """
 
@@ -251,11 +264,13 @@ description = "FastQ QC with NanoPlot"
 when = "!config.skip_qc && !config.skip_nanoplot"
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/nanoplot/{sample}
+outdir={config.out_dir}/nanoplot/{sample}
+rm -rf "$outdir"
+mkdir -p "$outdir"
 NanoPlot \\
     -t {threads} \\
     --fastq {input[0]} \\
-    -o {config.out_dir}/nanoplot/{sample}
+    -o "$outdir"
 
 ## upstream publishes *.html/*.txt/*.log per sample into results/nanoplot/
 ## (fixed output names); the port isolates each sample in its own subdir.
@@ -301,14 +316,23 @@ when = "!config.skip_qc && !config.skip_fastqc"
 shell = """
 set -euo pipefail
 ## Upstream renames the read to <prefix>.fastq.gz before QC so MultiQC
-## sees per-sample names
-printf "%s %s\\n" {input[0]} {sample}.fastq.gz | while read old_name new_name; do
-    [ -f "${new_name}" ] || ln -s $old_name $new_name
-done
-fastqc --threads {threads} {sample}.fastq.gz
-
-mv {sample}_fastqc.html {output[0]}
-mv {sample}_fastqc.zip {output[1]}
+## sees per-sample names. Recreate the link unconditionally (-sf): the old
+## `[ -f ] || ln -s` kept a stale link target / failed EEXIST on a broken
+## link left by a previous run.
+link={sample}.fastq.gz
+src={input[0]}
+case "$src" in
+    /*) ;;
+    *) src="$PWD/$src" ;;
+esac
+rm -f "$link" {sample}_fastqc.html {sample}_fastqc.zip {output[0]} {output[1]}
+ln -s "$src" "$link"
+[ -f "$link" ] || { echo "fastqc: input link does not resolve: $src" >&2; exit 1; }
+fastqc --threads {threads} "$link"
+[ -s {sample}_fastqc.html ] || { echo "fastqc wrote no html report for {sample}" >&2; exit 1; }
+[ -s {sample}_fastqc.zip ] || { echo "fastqc wrote no zip report for {sample}" >&2; exit 1; }
+mv -f {sample}_fastqc.html {output[0]}
+mv -f {sample}_fastqc.zip {output[1]}
 """
 
 [rules.resources]
@@ -336,7 +360,15 @@ output = ["{config.out_dir}/genome/{config.reference_name}.sizes"]
 description = "Make a chromosome sizes file from the reference fasta"
 when = "!config.skip_alignment"
 shell = """
-cut -f 1,2 {config.out_dir}/genome/{config.reference_name}.fai > {config.out_dir}/genome/{config.reference_name}.sizes
+set -euo pipefail
+out={config.out_dir}/genome/{config.reference_name}.sizes
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+cut -f 1,2 {config.out_dir}/genome/{config.reference_name}.fai > "$tmp"
+[ -s "$tmp" ] || { echo "get_chrom_sizes produced an empty sizes file" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -358,11 +390,18 @@ output = ["{config.out_dir}/genome/{config.reference_name}.fai"]
 description = "Index the reference fasta with samtools faidx"
 when = "!config.skip_alignment"
 shell = """
-ln -sf {config.reference} {config.reference_name}
+set -euo pipefail
+ref={config.reference}
+name={config.reference_name}
+out={output[0]}
+rm -f "$out" "$name" "$name.fai"
+ln -s "$ref" "$name"
+[ -f "$name" ] || { echo "samtools_faidx: staged reference link does not resolve: $ref" >&2; exit 1; }
 samtools \\
     faidx \\
-    {config.reference_name}
-mv {config.reference_name}.fai {output[0]}
+    "$name"
+[ -s "$name.fai" ] || { echo "samtools_faidx produced no non-empty .fai" >&2; exit 1; }
+mv -f "$name.fai" "$out"
 """
 
 [rules.resources]
@@ -384,7 +423,15 @@ output = ["{config.out_dir}/genome/{config.gtf_base}.bed"]
 description = "Convert GTF to BED12 with gtf2bed (perl script, as upstream)"
 when = 'config.gtf != ""'
 shell = """
-perl scripts/gtf2bed {config.gtf} > {config.out_dir}/genome/{config.gtf_base}.bed
+set -euo pipefail
+out={config.out_dir}/genome/{config.gtf_base}.bed
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+perl scripts/gtf2bed {config.gtf} > "$tmp"
+[ -s "$tmp" ] || { echo "gtf2bed produced an empty BED for {config.gtf}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -409,6 +456,7 @@ output = ["{config.out_dir}/minimap2/{config.reference_name}.mmi"]
 description = "Create a minimap2 index of the reference"
 when = '!config.skip_alignment && config.aligner == "minimap2"'
 shell = """
+set -euo pipefail
 ## Upstream: preset = (protocol == 'DNA' || is_transcripts) ? "-ax map-ont" : "-ax splice"
 PRESET="-ax map-ont"
 [ "{config.protocol}" != "DNA" ] && PRESET="-ax splice"
@@ -421,6 +469,8 @@ if [ "{config.stranded}" = "true" ] || [ "{config.protocol}" = "directRNA" ]; th
 ## junctions = (protocol != 'DNA' && bed) ? "--junc-bed <bed>" : ""
 JUNCTIONS=""
 if [ "{config.protocol}" != "DNA" ] && [ -n "{config.gtf_base}" ]; then JUNCTIONS="--junc-bed {config.out_dir}/genome/{config.gtf_base}.bed"; fi
+out={config.out_dir}/minimap2/{config.reference_name}.mmi
+rm -f "$out"
 
 minimap2 \\
     $PRESET \\
@@ -428,8 +478,9 @@ minimap2 \\
     $STRANDED \\
     $JUNCTIONS \\
     -t {threads} \\
-    -d {config.out_dir}/minimap2/{config.reference_name}.mmi \\
+    -d "$out" \\
     {config.reference}
+[ -s "$out" ] || { echo "minimap2 index produced no non-empty .mmi" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -461,6 +512,7 @@ output = ["{config.out_dir}/minimap2/{sample}.sam"]
 description = "Map reads with minimap2"
 when = '!config.skip_alignment && config.aligner == "minimap2"'
 shell = """
+set -euo pipefail
 ## Same preset/kmer/stranded/junctions logic as MINIMAP2_INDEX
 PRESET="-ax map-ont"
 [ "{config.protocol}" != "DNA" ] && PRESET="-ax splice"
@@ -473,6 +525,10 @@ if [ "{config.protocol}" != "DNA" ] && [ -n "{config.gtf_base}" ]; then JUNCTION
 ## md = (call_variants && protocol == 'DNA') ? "--MD" : ""
 MD=""
 if [ "{config.call_variants}" = "true" ] && [ "{config.protocol}" = "DNA" ]; then MD="--MD"; fi
+out={config.out_dir}/minimap2/{sample}.sam
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 
 minimap2 \\
     $PRESET \\
@@ -482,7 +538,10 @@ minimap2 \\
     $MD \\
     -t {threads} \\
     {config.out_dir}/minimap2/{config.reference_name}.mmi \\
-    {input[0]} > {config.out_dir}/minimap2/{sample}.sam
+    {input[0]} > "$tmp"
+[ -s "$tmp" ] || { echo "minimap2 align produced no non-empty SAM for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -502,7 +561,11 @@ output = ["{config.out_dir}/minimap2/{sample}.bam"]
 description = "Convert SAM to BAM with samtools view"
 when = "!config.skip_alignment"
 shell = """
-samtools view -b -h -O BAM -@ {threads} -o {config.out_dir}/minimap2/{sample}.bam {input[0]}
+set -euo pipefail
+out={config.out_dir}/minimap2/{sample}.bam
+rm -f "$out"
+samtools view -b -h -O BAM -@ {threads} -o "$out" {input[0]}
+[ -s "$out" ] || { echo "samtools view produced no non-empty BAM for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -526,7 +589,11 @@ shell = """
 # capped per-thread buffer + effective threads: sort's default 768MB
 # per thread over-allocates small machines (live: bam_mem allocation
 # failure in the same class as tcasia's)
-samtools sort -@ {effective_threads} -m 512M -o {config.out_dir}/minimap2/{sample}.sorted.bam -T {sample}.sorted {input[0]}
+set -euo pipefail
+out={config.out_dir}/minimap2/{sample}.sorted.bam
+rm -f "$out"
+samtools sort -@ {effective_threads} -m 512M -o "$out" -T {sample}.sorted {input[0]}
+[ -s "$out" ] || { echo "samtools sort produced no non-empty BAM for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -547,10 +614,14 @@ output = ["{config.out_dir}/minimap2/{sample}.sorted.bam.bai"]
 description = "Index the sorted BAM with samtools index"
 when = "!config.skip_alignment && !config.call_variants"
 shell = """
+set -euo pipefail
+out={config.out_dir}/minimap2/{sample}.sorted.bam.bai
+rm -f "$out"
 samtools \\
     index \\
     -@ $(({threads} - 1)) \\
     {input[0]}
+[ -s "$out" ] || { echo "samtools index produced no non-empty .bai for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -574,12 +645,20 @@ output = ["{config.out_dir}/minimap2/samtools_stats/{sample}.stats"]
 description = "Run samtools stats on the sorted BAM"
 when = "!config.skip_alignment"
 shell = """
+set -euo pipefail
+out={config.out_dir}/minimap2/samtools_stats/{sample}.stats
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 samtools \\
     stats \\
     --threads {threads} \\
     --reference {config.reference} \\
     {input[0]} \\
-    > {config.out_dir}/minimap2/samtools_stats/{sample}.stats
+    > "$tmp"
+[ -s "$tmp" ] || { echo "samtools stats produced no non-empty output for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -603,11 +682,19 @@ output = ["{config.out_dir}/minimap2/samtools_stats/{sample}.idxstats"]
 description = "Run samtools idxstats on the sorted BAM"
 when = "!config.skip_alignment"
 shell = """
+set -euo pipefail
+out={config.out_dir}/minimap2/samtools_stats/{sample}.idxstats
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 samtools \\
     idxstats \\
     --threads $(({threads} - 1)) \\
     {input[0]} \\
-    > {config.out_dir}/minimap2/samtools_stats/{sample}.idxstats
+    > "$tmp"
+[ -s "$tmp" ] || { echo "samtools idxstats produced no non-empty output for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -630,11 +717,19 @@ output = ["{config.out_dir}/minimap2/samtools_stats/{sample}.flagstat"]
 description = "Run samtools flagstat on the sorted BAM"
 when = "!config.skip_alignment"
 shell = """
+set -euo pipefail
+out={config.out_dir}/minimap2/samtools_stats/{sample}.flagstat
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 samtools \\
     flagstat \\
     --threads {threads} \\
     {input[0]} \\
-    > {config.out_dir}/minimap2/samtools_stats/{sample}.flagstat
+    > "$tmp"
+[ -s "$tmp" ] || { echo "samtools flagstat produced no non-empty output for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -668,6 +763,7 @@ shell = """
 set -euo pipefail
 out={config.out_dir}/minimap2/bigwig/{sample}.bedGraph
 tmp="${out}.tmp.$$"
+rm -f "$out"
 trap 'rm -f "$tmp"' EXIT
 bedtools \\
     genomecov \\
@@ -701,7 +797,11 @@ output = ["{config.out_dir}/minimap2/bigwig/{sample}.bigWig"]
 description = "Convert BEDGraph to BigWig with bedGraphToBigWig"
 when = "!config.skip_alignment && !config.skip_bigwig"
 shell = """
-bedGraphToBigWig {input[0]} {input[1]} {config.out_dir}/minimap2/bigwig/{sample}.bigWig
+set -euo pipefail
+out={config.out_dir}/minimap2/bigwig/{sample}.bigWig
+rm -f "$out"
+bedGraphToBigWig {input[0]} {input[1]} "$out"
+[ -s "$out" ] || { echo "bedGraphToBigWig produced no non-empty bigWig for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -726,7 +826,12 @@ output = [
 ]
 description = "Merge per-tool versions into MultiQC-ready yml files"
 shell = """
-python3 scripts/dumpsoftwareversions.py {input[0]} {config.out_dir}/pipeline_info
+set -euo pipefail
+outdir={config.out_dir}/pipeline_info
+rm -f "$outdir/software_versions.yml" "$outdir/software_versions_mqc.yml" "$outdir/versions.yml"
+python3 scripts/dumpsoftwareversions.py {input[0]} "$outdir"
+[ -s "$outdir/software_versions.yml" ] || { echo "dumpsoftwareversions wrote no software_versions.yml" >&2; exit 1; }
+[ -s "$outdir/software_versions_mqc.yml" ] || { echo "dumpsoftwareversions wrote no software_versions_mqc.yml" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -765,24 +870,44 @@ description = "Aggregate QC and alignment stats into a MultiQC report"
 when = "!config.skip_multiqc"
 shell = """
 ## Upstream stages all report inputs into one dir and runs `multiqc -f .`
+set -euo pipefail
 OUT={config.out_dir}/multiqc/minimap2
+rm -rf "$OUT"
 mkdir -p "$OUT"
 for f in {input}; do
     # absolute target: the link lives in $OUT, so a relative target
     # would resolve against $OUT and dangle (live: MultiQC found
     # nothing but broken links — 'No analysis results found')
-    ln -sf "$PWD/$f" "$OUT/"
+    case "$f" in
+        /*) src="$f" ;;
+        *) src="$PWD/$f" ;;
+    esac
+    ln -sf "$src" "$OUT/"
 done
+MULTIQC_CONFIG="{config.multiqc_config}"
+if [ -n "$MULTIQC_CONFIG" ]; then
+    case "$MULTIQC_CONFIG" in
+        /*) ;;
+        *) MULTIQC_CONFIG="$PWD/$MULTIQC_CONFIG" ;;
+    esac
+fi
 cd "$OUT"
-ARGS=""
-[ -n "{config.multiqc_title}" ] && ARGS="--title \\"{config.multiqc_title}\\""
-CUSTOM_CONFIG=""
-[ -n "{config.multiqc_config}" ] && CUSTOM_CONFIG="--config {config.multiqc_config}"
+## Arrays keep spaces in title/config paths as single arguments; the old
+## unquoted `$ARGS` word-split `--title "my title"` into several tokens.
+TITLE_ARGS=()
+if [ -n "{config.multiqc_title}" ]; then
+    TITLE_ARGS=(--title "{config.multiqc_title}")
+fi
+CONFIG_ARGS=()
+if [ -n "$MULTIQC_CONFIG" ]; then
+    CONFIG_ARGS=(--config "$MULTIQC_CONFIG")
+fi
 multiqc \\
     -f \\
-    $ARGS \\
-    $CUSTOM_CONFIG \\
+    ${TITLE_ARGS[@]+"${TITLE_ARGS[@]}"} \\
+    ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} \\
     .
+[ -s multiqc_report.html ] || { echo "multiqc wrote no non-empty report in $OUT" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -796,9 +921,11 @@ conda = "envs/multiqc.yaml"
 # 20. Raw read cleaning (upstream: NANOLYSE, label process_low)
 #     Off by default (run_nanolyse = false). Upstream re-feeds the cleaned
 #     reads into the QC/alignment channels; oxo-flow has no channel
-#     reassignment, so the port writes the cleaned reads to results/nanolyse/
-#     and the downstream chain keeps consuming the demultiplexed reads
-#     (deviation, see README).
+#     reassignment, so this port runs NanoLyse as an OUTPUT-ONLY side branch:
+#     cleaned reads go to results/nanolyse/ and downstream QC/alignment keep
+#     consuming the demultiplexed qcat reads. The rule emits a loud warning
+#     and README Deviation 1 documents this; do not treat enabling
+#     run_nanolyse=true as contaminant removal for the alignment/assembly.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "nanolyse"
@@ -810,21 +937,28 @@ output = [
     "{config.out_dir}/nanolyse/{sample}.fastq.gz",
     "{config.out_dir}/nanolyse/{sample}.nanolyse.log",
 ]
-description = "Remove contaminant DNA reads with NanoLyse"
+description = "Remove contaminant DNA reads with NanoLyse (output-only side branch)"
 when = "config.run_nanolyse"
 shell = """
 ## Upstream pipeline (gunzip -c | NanoLyse | gzip): strict pipefail plus
 ## staged non-empty output so an upstream tool failure cannot leave a
-## valid-looking empty/partial fastq.gz (gated branch).
+## valid-looking empty/partial fastq.gz (gated branch). --logfile writes a
+## per-sample log explicitly: NanoLyse's default NanoLyse.log lands in the
+## shared workdir CWD and races between parallel sample instances.
 set -euo pipefail
 out={config.out_dir}/nanolyse/{sample}.fastq.gz
+log={config.out_dir}/nanolyse/{sample}.nanolyse.log
 tmp="${out}.tmp.$$"
-trap 'rm -f "$tmp"' EXIT
-gunzip -c {input[0]} | NanoLyse -r {input[1]} | gzip > "$tmp"
+tmp_log="${log}.tmp.$$"
+rm -f "$out" "$log"
+trap 'rm -f "$tmp" "$tmp_log"' EXIT
+gunzip -c {input[0]} | NanoLyse -r {input[1]} --logfile "$tmp_log" | gzip > "$tmp"
 [ -s "$tmp" ] || { echo "NanoLyse produced an empty fastq for {sample}" >&2; exit 1; }
+[ -f "$tmp_log" ] || { echo "NanoLyse wrote no log file for {sample}" >&2; exit 1; }
 mv -f "$tmp" "$out"
+mv -f "$tmp_log" "$log"
 trap - EXIT
-mv NanoLyse.log {config.out_dir}/nanolyse/{sample}.nanolyse.log
+echo "nanolyse: output-only branch — cleaned reads are in $out; downstream QC/alignment still consume the demultiplexed qcat reads (README Deviation 1)" >&2
 """
 
 [rules.resources]
@@ -852,9 +986,15 @@ output = ["{config.out_dir}/minimap2/{config.reference_name}.gmidx"]
 description = "Create a graphmap2 index of the reference"
 when = '!config.skip_alignment && config.aligner == "graphmap2"'
 shell = """
+set -euo pipefail
 ## Stage the reference under its basename so the index keeps the upstream
 ## naming (<fasta>.gmidx); graphmap2 index mode = `align -I`
-ln -sf {config.reference} {config.reference_name}
+ref={config.reference}
+name={config.reference_name}
+out={config.out_dir}/minimap2/{config.reference_name}.gmidx
+rm -f "$out" "$name" "$name.gmidx"
+ln -s "$ref" "$name"
+[ -f "$name" ] || { echo "graphmap2_index: staged reference link does not resolve: $ref" >&2; exit 1; }
 ## preset = (protocol == 'DNA' || is_transcripts) ? "" : "-x rnaseq"
 ## (the port does not model the per-sample is_transcripts column — the
 ## non-DNA default, same convention as the minimap2 rules)
@@ -870,9 +1010,9 @@ graphmap2 \\
     $JUNCTIONS \\
     -t {threads} \\
     -I \\
-    -r {config.reference_name}
-
-mv {config.reference_name}.gmidx {config.out_dir}/minimap2/{config.reference_name}.gmidx
+    -r "$name"
+[ -s "$name.gmidx" ] || { echo "graphmap2 index produced no non-empty .gmidx" >&2; exit 1; }
+mv -f "$name.gmidx" "$out"
 """
 
 [rules.resources]
@@ -893,6 +1033,9 @@ output = ["{config.out_dir}/minimap2/{sample}.sam"]
 description = "Map reads with graphmap2"
 when = '!config.skip_alignment && config.aligner == "graphmap2"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/minimap2/{sample}.sam
+rm -f "$out"
 PRESET="-x rnaseq"
 [ "{config.protocol}" = "DNA" ] && PRESET=""
 JUNCTIONS=""
@@ -906,8 +1049,9 @@ graphmap2 \\
     -r {config.reference} \\
     -i {config.out_dir}/minimap2/{config.reference_name}.gmidx \\
     -d {input[0]} \\
-    -o {config.out_dir}/minimap2/{sample}.sam \\
+    -o "$out" \\
     --extcigar
+[ -s "$out" ] || { echo "graphmap2 align produced no non-empty SAM for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -934,8 +1078,14 @@ output = [
 description = "Sort and index BAM in one step (variant-calling branch)"
 when = "!config.skip_alignment && config.call_variants"
 shell = """
-samtools sort -@ {effective_threads} -m 512M -o {config.out_dir}/minimap2/{sample}.sorted.bam -T {sample}.sorted {input[0]}
-samtools index {config.out_dir}/minimap2/{sample}.sorted.bam
+set -euo pipefail
+out={config.out_dir}/minimap2/{sample}.sorted.bam
+bai="${out}.bai"
+rm -f "$out" "$bai"
+samtools sort -@ {effective_threads} -m 512M -o "$out" -T {sample}.sorted {input[0]}
+[ -s "$out" ] || { echo "samtools sort produced no non-empty BAM for {sample}" >&2; exit 1; }
+samtools index "$out"
+[ -s "$bai" ] || { echo "samtools index produced no non-empty .bai for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -950,28 +1100,48 @@ conda = "envs/samtools.yaml"
 #     Runs only with skip_alignment = true and pre-aligned per-barcode bams
 #     (upstream: the samplesheet input_file column carrying .bam files; the
 #     port takes sample_bams, a comma-separated list in samples_list order).
-#     Links each user bam under the port barcode name, exactly like the
-#     upstream `[ ! -f ] && ln -s` preamble.
+#     The rule fans out per sample (upstream BAM_RENAME is a per-sample
+#     process), links each user bam under the port barcode name, and
+#     replaces stale links on rerun so a changed sample_bams list is honored.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "bam_rename"
-# expand_inputs over the comma-separated config list splits it into one
-# concrete path per bam (resolve_config_list semantics) and injects them
-# into rule.input, so `{input}` is space-joined in samples_list order.
 input = []
-expand_inputs = [
-    { pattern = "{bam}", variables = { bam = "config.sample_bams" } },
-]
 output = [
-    "{config.out_dir}/minimap2/barcode01.bam",
-    "{config.out_dir}/minimap2/barcode02.bam",
+    "{config.out_dir}/minimap2/{sample}.bam",
 ]
 description = "Link user-provided BAMs under the port barcode names"
 when = 'config.skip_alignment && config.sample_bams != ""'
 shell = """
-IFS=' ' read -ra BAMS <<< "{input}"
-[ ! -f {config.out_dir}/minimap2/barcode01.bam ] && ln -s "${BAMS[0]}" {config.out_dir}/minimap2/barcode01.bam
-[ ! -f {config.out_dir}/minimap2/barcode02.bam ] && ln -s "${BAMS[1]}" {config.out_dir}/minimap2/barcode02.bam
+set -euo pipefail
+out={config.out_dir}/minimap2/{sample}.bam
+IFS=',' read -ra SAMPLES <<< "{config.samples_list}"
+IFS=',' read -ra BAMS <<< "{config.sample_bams}"
+[ "${#SAMPLES[@]}" -gt 0 ] || { echo "bam_rename: empty samples_list" >&2; exit 1; }
+[ "${#BAMS[@]}" -eq "${#SAMPLES[@]}" ] || { echo "bam_rename: sample_bams has ${#BAMS[@]} entries for ${#SAMPLES[@]} samples ({config.samples_list}); provide one comma-separated BAM per sample in samples_list order" >&2; exit 1; }
+idx=-1
+for i in "${!SAMPLES[@]}"; do
+    if [ "${SAMPLES[$i]}" = "{sample}" ]; then idx=$i; break; fi
+done
+[ "$idx" -ge 0 ] || { echo "bam_rename: sample '{sample}' not found in samples_list '${SAMPLES[*]}'" >&2; exit 1; }
+src="${BAMS[$idx]}"
+[ -n "$src" ] || { echo "bam_rename: empty BAM path for sample '{sample}'" >&2; exit 1; }
+[ -f "$src" ] || { echo "bam_rename: BAM for '{sample}' not found: $src" >&2; exit 1; }
+[ -s "$src" ] || { echo "bam_rename: BAM for '{sample}' is empty: $src" >&2; exit 1; }
+case "$src" in
+    /*) abs="$src" ;;
+    *) abs="$(cd "$(dirname "$src")" && pwd -P)/$(basename "$src")" ;;
+esac
+mkdir -p "$(dirname "$out")"
+if [ -d "$out" ] && [ ! -L "$out" ]; then
+    echo "bam_rename: output path is a directory: $out" >&2
+    exit 1
+fi
+## Recreate unconditionally: `[ ! -f ] && ln -s` kept a stale link from a
+## prior run (or a stale-but-existing link) and silently reused the old BAM.
+rm -f "$out"
+ln -s "$abs" "$out"
+[ -L "$out" ] && [ "$(readlink "$out")" = "$abs" ] || { echo "bam_rename: failed to link $out -> $abs" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1002,6 +1172,7 @@ shell = """
 set -euo pipefail
 out={config.out_dir}/minimap2/bigbed/{sample}.bed12
 tmp="${out}.tmp.$$"
+rm -f "$out"
 trap 'rm -f "$tmp"' EXIT
 bedtools \\
     bamtobed \\
@@ -1031,7 +1202,11 @@ output = ["{config.out_dir}/minimap2/bigbed/{sample}.bigBed"]
 description = "Convert BED12 to BigBED with bedToBigBed"
 when = '!config.skip_alignment && !config.skip_bigbed && (config.protocol == "directRNA" || config.protocol == "cDNA")'
 shell = """
-bedToBigBed {input[0]} {input[1]} {config.out_dir}/minimap2/bigbed/{sample}.bigBed
+set -euo pipefail
+out={config.out_dir}/minimap2/bigbed/{sample}.bigBed
+rm -f "$out"
+bedToBigBed {input[0]} {input[1]} "$out"
+[ -s "$out" ] || { echo "bedToBigBed produced no non-empty bigBed for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1083,7 +1258,7 @@ medaka_variant \\
 ## medaka 1.4.4 writes round_0_hap_mixed_unphased.vcf (+ .hdf); the
 ## declared output keeps the upstream round_1.vcf contract.
 mv "$OUT_DIR/round_0_hap_mixed_unphased.vcf" "$OUT_DIR/round_1.vcf"
-[ -s "$OUT_DIR/round_1.vcf" ]
+[ -s "$OUT_DIR/round_1.vcf" ] || { echo "medaka_variant produced no non-empty round_1.vcf for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1100,7 +1275,17 @@ output = ["{config.out_dir}/variant_calling/medaka_variant/{sample}.vcf.gz"]
 description = "Bgzip the medaka VCF (upstream: TABIX_BGZIP as MEDAKA_BGZIP_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "medaka"'
 shell = """
-bgzip -c -@ {threads} {input[0]} > {config.out_dir}/variant_calling/medaka_variant/{sample}.vcf.gz
+set -euo pipefail
+out={config.out_dir}/variant_calling/medaka_variant/{sample}.vcf.gz
+rm -f "$out"
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+bgzip -c -@ {threads} {input[0]} > "$tmp"
+[ -s "$tmp" ] || { echo "bgzip produced an empty VCF for {sample}" >&2; exit 1; }
+magic=$(od -An -tx1 -N2 "$tmp" | tr -d ' \\n')
+[ "$magic" = "1f8b" ] || { echo "medaka bgzip output is not gzip/BGZF-compressed for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
 """
 
 [rules.resources]
@@ -1117,7 +1302,10 @@ output = ["{config.out_dir}/variant_calling/medaka_variant/{sample}.vcf.gz.tbi"]
 description = "Tabix-index the medaka VCF (upstream: TABIX_TABIX as MEDAKA_TABIX_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "medaka"'
 shell = """
-tabix {input[0]}
+set -euo pipefail
+rm -f {output[0]}
+tabix -f {input[0]}
+[ -s {output[0]} ] || { echo "tabix produced an empty index for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1159,6 +1347,8 @@ run_deepvariant \\
     --model_type WGS \\
     --num_shards={threads} \\
     --intermediate_results_dir="$INT_DIR"
+[ -s "$OUT_DIR/{sample}.vcf.gz" ] || { echo "DeepVariant produced no non-empty VCF for {sample}" >&2; exit 1; }
+[ -s "$OUT_DIR/{sample}.g.vcf.gz" ] || { echo "DeepVariant produced no non-empty gVCF for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1175,7 +1365,10 @@ output = ["{config.out_dir}/variant_calling/deepvariant/{sample}.vcf.gz.tbi"]
 description = "Tabix-index the DeepVariant VCF (upstream: DEEPVARIANT_TABIX_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "deepvariant"'
 shell = """
-tabix {input[0]}
+set -euo pipefail
+rm -f {output[0]}
+tabix -f {input[0]}
+[ -s {output[0]} ] || { echo "tabix produced an empty index for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1192,7 +1385,10 @@ output = ["{config.out_dir}/variant_calling/deepvariant/{sample}.g.vcf.gz.tbi"]
 description = "Tabix-index the DeepVariant gVCF (upstream: DEEPVARIANT_TABIX_GVCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "deepvariant"'
 shell = """
-tabix {input[0]}
+set -euo pipefail
+rm -f {output[0]}
+tabix -f {input[0]}
+[ -s {output[0]} ] || { echo "tabix produced an empty index for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1217,6 +1413,7 @@ output = [
 description = "Call short variants with PEPPER-Margin-DeepVariant"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "pepper_margin_deepvariant"'
 shell = """
+set -euo pipefail
 ## gpu = params.deepvariant_gpu ? "-g" : "" (upstream); the conda env is
 ## CPU-only (no GPU torch/onnxruntime). Keep deepvariant_gpu = false here;
 ## a GPU deployment would need a separate GPU env.
@@ -1231,6 +1428,8 @@ run_pepper_margin_deepvariant call_variant \\
     -t {threads} \\
     $GPU \\
     --ont_r9_guppy5_sup
+[ -s "{config.out_dir}/variant_calling/margin_pepper_deepvariant/{sample}.vcf.gz" ] || { echo "PEPPER-Margin-DeepVariant produced no VCF for {sample}" >&2; exit 1; }
+[ -s "{config.out_dir}/variant_calling/margin_pepper_deepvariant/{sample}.vcf.gz.tbi" ] || { echo "PEPPER-Margin-DeepVariant produced no tabix index for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1257,10 +1456,33 @@ output = ["{config.out_dir}/variant_calling/sniffles/{sample}_sniffles.vcf"]
 description = "Call structural variants with Sniffles"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_sv && config.structural_variant_caller == "sniffles"'
 shell = """
-sniffles \\
-    -m {input[0]} \\
-    -v {config.out_dir}/variant_calling/sniffles/{sample}_sniffles.vcf \\
-    -t {threads}
+set -euo pipefail
+out={config.out_dir}/variant_calling/sniffles/{sample}_sniffles.vcf
+rm -f "$out"
+bam={input[0]}
+case "$bam" in
+    /*) ;;
+    *) bam="$PWD/$bam" ;;
+esac
+[ -f "$bam" ] || { echo "sniffles: input BAM missing: $bam" >&2; exit 1; }
+mkdir -p "$(dirname "$out")"
+out_abs=$(cd "$(dirname "$out")" && pwd -P)/$(basename "$out")
+## Sniffles writes temp files to the current directory unless --tmp_file is
+## set; run it in a per-sample scratch cwd so parallel samples cannot race.
+work=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-sniffles.{sample}.XXXXXX")
+tmp_out="${out_abs}.tmp.$$"
+trap 'rm -rf "$work"; rm -f "$tmp_out"' EXIT
+(
+    cd "$work"
+    sniffles \\
+        -m "$bam" \\
+        -v "$tmp_out" \\
+        -t {threads}
+)
+[ -s "$tmp_out" ] || { echo "sniffles produced no non-empty VCF for {sample}" >&2; exit 1; }
+mv -f "$tmp_out" "$out_abs"
+trap - EXIT
+rm -rf "$work"
 """
 
 [rules.resources]
@@ -1277,10 +1499,27 @@ output = ["{config.out_dir}/variant_calling/sniffles/{sample}.vcf.gz"]
 description = "Sort the Sniffles VCF with bcftools sort (upstream: BCFTOOLS_SORT as SNIFFLES_SORT_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_sv && config.structural_variant_caller == "sniffles"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/variant_calling/sniffles/{sample}.vcf.gz
+rm -f "$out"
+tmp="${out}.tmp.$$"
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-bcftools-sort.XXXXXX")
+trap 'rm -rf "$tmp_dir"; rm -f "$tmp"' EXIT
+## bcftools sort defaults to uncompressed VCF (-Ov); the downstream tabix
+## rule requires a BGZF-compressed .vcf.gz, so request --output-type z
+## explicitly instead of relying on the filename suffix.
 bcftools \\
     sort \\
-    --output {config.out_dir}/variant_calling/sniffles/{sample}.vcf.gz \\
+    --output-type z \\
+    --temp-dir "$tmp_dir" \\
+    --output "$tmp" \\
     {input[0]}
+[ -s "$tmp" ] || { echo "bcftools sort produced an empty VCF for {sample}" >&2; exit 1; }
+magic=$(od -An -tx1 -N2 "$tmp" | tr -d ' \\n')
+[ "$magic" = "1f8b" ] || { echo "bcftools sort output is not gzip/BGZF-compressed for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
+rm -rf "$tmp_dir"
 """
 
 [rules.resources]
@@ -1297,7 +1536,10 @@ output = ["{config.out_dir}/variant_calling/sniffles/{sample}.vcf.gz.tbi"]
 description = "Tabix-index the Sniffles VCF (upstream: SNIFFLES_TABIX_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_sv && config.structural_variant_caller == "sniffles"'
 shell = """
-tabix {input[0]}
+set -euo pipefail
+rm -f {output[0]}
+tabix -f {input[0]}
+[ -s {output[0]} ] || { echo "tabix produced an empty index for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1318,14 +1560,41 @@ output = ["{config.out_dir}/variant_calling/cutesv/{sample}_cuteSV.vcf"]
 description = "Call structural variants with cuteSV"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_sv && config.structural_variant_caller == "cutesv"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/variant_calling/cutesv/{sample}_cuteSV.vcf
+rm -f "$out"
+bam={input[0]}
+ref={config.reference}
+case "$bam" in
+    /*) ;;
+    *) bam="$PWD/$bam" ;;
+esac
+case "$ref" in
+    /*) ;;
+    *) ref="$PWD/$ref" ;;
+esac
+[ -f "$bam" ] || { echo "cuteSV: input BAM missing: $bam" >&2; exit 1; }
+[ -f "$ref" ] || { echo "cuteSV: reference missing: $ref" >&2; exit 1; }
+mkdir -p "$(dirname "$out")"
+out_abs=$(cd "$(dirname "$out")" && pwd -P)/$(basename "$out")
+## cuteSV's 4th positional argument is its signature/work dir; the old `.`
+## wrote INS.sigs/DEL.sigs/... into the shared repo cwd and raced between
+## parallel samples. Use a private per-sample scratch dir.
+work=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-cutesv.{sample}.XXXXXX")
+tmp_out="${out_abs}.tmp.$$"
+trap 'rm -rf "$work"; rm -f "$tmp_out"' EXIT
 cuteSV \\
-    {input[0]} \\
-    {config.reference} \\
-    {config.out_dir}/variant_calling/cutesv/{sample}_cuteSV.vcf \\
-    . \\
+    "$bam" \\
+    "$ref" \\
+    "$tmp_out" \\
+    "$work/" \\
     --threads {threads} \\
     --sample {sample} \\
     --genotype
+[ -s "$tmp_out" ] || { echo "cuteSV produced no non-empty VCF for {sample}" >&2; exit 1; }
+mv -f "$tmp_out" "$out_abs"
+trap - EXIT
+rm -rf "$work"
 """
 
 [rules.resources]
@@ -1342,10 +1611,26 @@ output = ["{config.out_dir}/variant_calling/cutesv/{sample}.vcf.gz"]
 description = "Sort the cuteSV VCF with bcftools sort (upstream: BCFTOOLS_SORT as CUTESV_SORT_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_sv && config.structural_variant_caller == "cutesv"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/variant_calling/cutesv/{sample}.vcf.gz
+rm -f "$out"
+tmp="${out}.tmp.$$"
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-bcftools-sort.XXXXXX")
+trap 'rm -rf "$tmp_dir"; rm -f "$tmp"' EXIT
+## See sniffles_sort_vcf: without --output-type z bcftools sort can emit
+## plain VCF named .vcf.gz, which tabix cannot index.
 bcftools \\
     sort \\
-    --output {config.out_dir}/variant_calling/cutesv/{sample}.vcf.gz \\
+    --output-type z \\
+    --temp-dir "$tmp_dir" \\
+    --output "$tmp" \\
     {input[0]}
+[ -s "$tmp" ] || { echo "bcftools sort produced an empty VCF for {sample}" >&2; exit 1; }
+magic=$(od -An -tx1 -N2 "$tmp" | tr -d ' \\n')
+[ "$magic" = "1f8b" ] || { echo "bcftools sort output is not gzip/BGZF-compressed for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$out"
+trap - EXIT
+rm -rf "$tmp_dir"
 """
 
 [rules.resources]
@@ -1362,7 +1647,10 @@ output = ["{config.out_dir}/variant_calling/cutesv/{sample}.vcf.gz.tbi"]
 description = "Tabix-index the cuteSV VCF (upstream: CUTESV_TABIX_VCF)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_sv && config.structural_variant_caller == "cutesv"'
 shell = """
-tabix {input[0]}
+set -euo pipefail
+rm -f {output[0]}
+tabix -f {input[0]}
+[ -s {output[0]} ] || { echo "tabix produced an empty index for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1401,14 +1689,22 @@ output = [
 description = "Quantify transcripts with bambu"
 when = 'config.protocol != "DNA" && !config.skip_quantification && config.quantification_method == "bambu"'
 shell = """
+set -euo pipefail
+outdir={config.out_dir}/bambu
+rm -f counts_gene.txt counts_transcript.txt extended_annotations.gtf
+rm -f "$outdir/counts_gene.txt" "$outdir/counts_transcript.txt" "$outdir/extended_annotations.gtf"
 IFS=' ' read -ra IN <<< "{input}"
+[ "${#IN[@]}" -ge 3 ] || { echo "bambu: expected reference, gtf, and at least one BAM" >&2; exit 1; }
 Rscript scripts/run_bambu.r \\
     --tag=. \\
     --ncore={threads} \\
     --annotation={input[1]} \\
     --fasta={input[0]} \\
     "${IN[@]:2}"
-mv counts_gene.txt counts_transcript.txt extended_annotations.gtf {config.out_dir}/bambu/
+for f in counts_gene.txt counts_transcript.txt extended_annotations.gtf; do
+    [ -s "$f" ] || { echo "bambu produced no non-empty $f" >&2; exit 1; }
+done
+mv -f counts_gene.txt counts_transcript.txt extended_annotations.gtf "$outdir/"
 """
 
 [rules.resources]
@@ -1429,11 +1725,15 @@ output = ["{config.out_dir}/stringtie2/{sample}.stringtie.gtf"]
 description = "Assemble transcripts with StringTie2"
 when = 'config.protocol != "DNA" && !config.skip_quantification && config.quantification_method == "stringtie2"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/stringtie2/{sample}.stringtie.gtf
+rm -f "$out"
 stringtie \\
     -L \\
     -G {config.gtf} \\
-    -o {config.out_dir}/stringtie2/{sample}.stringtie.gtf \\
+    -o "$out" \\
     {input[0]}
+[ -s "$out" ] || { echo "stringtie produced no non-empty GTF for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1453,14 +1753,18 @@ output = ["{config.out_dir}/stringtie2/stringtie.merged.gtf"]
 description = "Merge StringTie2 assemblies (upstream: STRINGTIE_MERGE)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && config.quantification_method == "stringtie2"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/stringtie2/stringtie.merged.gtf
+rm -f "$out"
 IFS=' ' read -ra IN <<< "{input}"
 ## reference = annotation_gtf ? "-G <gtf>" : "" (upstream)
-REFERENCE=""
-[ -n "{config.gtf}" ] && REFERENCE="-G {config.gtf}"
+REFERENCE=()
+if [ -n "{config.gtf}" ]; then REFERENCE=(-G "{config.gtf}"); fi
 stringtie \\
     --merge "${IN[@]}" \\
-    $REFERENCE \\
-    -o {config.out_dir}/stringtie2/stringtie.merged.gtf
+    ${REFERENCE[@]+"${REFERENCE[@]}"} \\
+    -o "$out"
+[ -s "$out" ] || { echo "stringtie --merge produced no non-empty GTF" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1485,7 +1789,12 @@ output = [
 description = "Quantify genes and transcripts with featureCounts"
 when = 'config.protocol != "DNA" && !config.skip_quantification && config.quantification_method == "stringtie2"'
 shell = """
+set -euo pipefail
+outdir={config.out_dir}/stringtie2/featureCounts
+rm -f "$outdir/counts_gene.txt" "$outdir/counts_gene.txt.summary" \\
+      "$outdir/counts_transcript.txt" "$outdir/counts_transcript.txt.summary"
 IFS=' ' read -ra IN <<< "{input}"
+[ "${#IN[@]}" -ge 2 ] || { echo "featureCounts: expected merged GTF and at least one BAM" >&2; exit 1; }
 featureCounts \\
     -L \\
     -O \\
@@ -1493,9 +1802,10 @@ featureCounts \\
     -g gene_id \\
     -t exon \\
     -T {threads} \\
-    -a ${IN[0]} \\
-    -o {config.out_dir}/stringtie2/featureCounts/counts_gene.txt \\
+    -a "${IN[0]}" \\
+    -o "$outdir/counts_gene.txt" \\
     "${IN[@]:1}"
+[ -s "$outdir/counts_gene.txt" ] || { echo "featureCounts produced no gene counts" >&2; exit 1; }
 
 featureCounts \\
     -L \\
@@ -1508,9 +1818,10 @@ featureCounts \\
     -t transcript \\
     --extraAttributes gene_id \\
     -T {threads} \\
-    -a ${IN[0]} \\
-    -o {config.out_dir}/stringtie2/featureCounts/counts_transcript.txt \\
+    -a "${IN[0]}" \\
+    -o "$outdir/counts_transcript.txt" \\
     "${IN[@]:1}"
+[ -s "$outdir/counts_transcript.txt" ] || { echo "featureCounts produced no transcript counts" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1527,8 +1838,12 @@ output = ["{config.out_dir}/bambu/deseq2/deseq2.results.txt"]
 description = "Differential gene expression with DESeq2 (bambu counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "bambu"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/bambu/deseq2/deseq2.results.txt
+rm -f deseq2.results.txt "$out"
 Rscript scripts/run_deseq2.r bambu {input[0]}
-mv deseq2.results.txt {config.out_dir}/bambu/deseq2/deseq2.results.txt
+[ -s deseq2.results.txt ] || { echo "DESeq2 (bambu) produced no results file" >&2; exit 1; }
+mv -f deseq2.results.txt "$out"
 """
 
 [rules.resources]
@@ -1545,8 +1860,12 @@ output = ["{config.out_dir}/bambu/deseq2/deseq2.results.txt"]
 description = "Differential gene expression with DESeq2 (featureCounts counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "stringtie2"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/bambu/deseq2/deseq2.results.txt
+rm -f deseq2.results.txt "$out"
 Rscript scripts/run_deseq2.r stringtie2 {input[0]}
-mv deseq2.results.txt {config.out_dir}/bambu/deseq2/deseq2.results.txt
+[ -s deseq2.results.txt ] || { echo "DESeq2 (featureCounts) produced no results file" >&2; exit 1; }
+mv -f deseq2.results.txt "$out"
 """
 
 [rules.resources]
@@ -1563,8 +1882,12 @@ output = ["{config.out_dir}/bambu/dexseq/dexseq.results.txt"]
 description = "Differential transcript usage with DEXSeq (bambu counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "bambu"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/bambu/dexseq/dexseq.results.txt
+rm -f dexseq.results.txt "$out"
 Rscript scripts/run_dexseq.r bambu {input[0]}
-mv dexseq.results.txt {config.out_dir}/bambu/dexseq/dexseq.results.txt
+[ -s dexseq.results.txt ] || { echo "DEXSeq (bambu) produced no results file" >&2; exit 1; }
+mv -f dexseq.results.txt "$out"
 """
 
 [rules.resources]
@@ -1581,8 +1904,12 @@ output = ["{config.out_dir}/bambu/dexseq/dexseq.results.txt"]
 description = "Differential transcript usage with DEXSeq (featureCounts counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "stringtie2"'
 shell = """
+set -euo pipefail
+out={config.out_dir}/bambu/dexseq/dexseq.results.txt
+rm -f dexseq.results.txt "$out"
 Rscript scripts/run_dexseq.r stringtie2 {input[0]}
-mv dexseq.results.txt {config.out_dir}/bambu/dexseq/dexseq.results.txt
+[ -s dexseq.results.txt ] || { echo "DEXSeq (featureCounts) produced no results file" >&2; exit 1; }
+mv -f dexseq.results.txt "$out"
 """
 
 [rules.resources]
@@ -1616,6 +1943,12 @@ output = [
 description = "Event-align nanopore reads to the reference with Nanopolish"
 when = 'config.protocol == "directRNA" && !config.skip_modification_analysis && config.nanopolish_fast5 != ""'
 shell = """
+set -euo pipefail
+summary={config.out_dir}/rna_modifications/nanopolish/{sample}_summary.txt
+eventalign={config.out_dir}/rna_modifications/nanopolish/{sample}_eventalign.txt
+rm -f "$summary" "$eventalign"
+tmp="${eventalign}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 nanopolish index -d {config.nanopolish_fast5} {input[0]}
 nanopolish eventalign \\
     --reads {input[0]} \\
@@ -1623,9 +1956,13 @@ nanopolish eventalign \\
     --genome {config.reference} \\
     --scale-events \\
     --signal-index \\
-    --summary {config.out_dir}/rna_modifications/nanopolish/{sample}_summary.txt \\
+    --summary "$summary" \\
     --threads {threads} \\
-    > {config.out_dir}/rna_modifications/nanopolish/{sample}_eventalign.txt
+    > "$tmp"
+[ -s "$summary" ] || { echo "nanopolish eventalign produced no summary for {sample}" >&2; exit 1; }
+[ -s "$tmp" ] || { echo "nanopolish eventalign produced no eventalign output for {sample}" >&2; exit 1; }
+mv -f "$tmp" "$eventalign"
+trap - EXIT
 """
 
 [rules.resources]
@@ -1646,11 +1983,15 @@ output = ["{config.out_dir}/rna_modifications/xpore/dataprep/{sample}"]
 description = "Prepare eventalign data for xPore"
 when = 'config.protocol == "directRNA" && !config.skip_modification_analysis && !config.skip_xpore && config.nanopolish_fast5 != ""'
 shell = """
+set -euo pipefail
+out={config.out_dir}/rna_modifications/xpore/dataprep/{sample}
+rm -rf "$out"
 xpore dataprep \\
     --eventalign {input[0]} \\
-    --out_dir {config.out_dir}/rna_modifications/xpore/dataprep/{sample} \\
+    --out_dir "$out" \\
     --n_processes {threads} \\
     --genome --gtf_or_gff {input[2]} --transcript_fasta {input[1]}
+[ -d "$out" ] || { echo "xpore dataprep produced no output directory for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1671,17 +2012,30 @@ description = "Differential modification analysis with xPore"
 when = 'config.protocol == "directRNA" && !config.skip_modification_analysis && !config.skip_xpore && config.nanopolish_fast5 != ""'
 depends_on = ["xpore_dataprep"]
 shell = """
+set -euo pipefail
+outdir={config.out_dir}/rna_modifications/xpore/diffmod
+out="$outdir/diffmod_outputs"
+rm -rf "$out" diffmod_outputs diffmod_config.yml
+cleanup_diffmod() {
+    rm -rf diffmod_outputs
+    rm -f diffmod_config.yml
+}
+trap cleanup_diffmod EXIT
 IFS=' ' read -ra DIRS <<< "{input}"
-ARGS=""
+ARGS=()
 for d in "${DIRS[@]}"; do
-    ARGS="$ARGS $d,$(basename "$d")"
+    ARGS+=("$d,$(basename "$d")")
 done
 ## upstream: `xpore diffmod --config $workflow.workDir/*/*/diffmod_config.yml`;
 ## the port runs create_yml.py and xpore diffmod in the same workdir, so the
 ## config path is the local file (the upstream glob is a workdir workaround)
-python3 scripts/create_yml.py diffmod_config.yml $ARGS
+python3 scripts/create_yml.py diffmod_config.yml "${ARGS[@]}"
 xpore diffmod --config diffmod_config.yml --n_processes {threads}
-mv diffmod_outputs {config.out_dir}/rna_modifications/xpore/diffmod/
+[ -d diffmod_outputs ] || { echo "xpore diffmod produced no diffmod_outputs directory" >&2; exit 1; }
+mkdir -p "$outdir"
+mv -f diffmod_outputs "$out"
+trap - EXIT
+rm -f diffmod_config.yml
 """
 
 [rules.resources]
@@ -1698,10 +2052,14 @@ output = ["{config.out_dir}/rna_modifications/m6anet/dataprep/{sample}"]
 description = "Prepare eventalign data for m6anet"
 when = 'config.protocol == "directRNA" && !config.skip_modification_analysis && !config.skip_m6anet && config.nanopolish_fast5 != ""'
 shell = """
+set -euo pipefail
+out={config.out_dir}/rna_modifications/m6anet/dataprep/{sample}
+rm -rf "$out"
 m6anet-dataprep \\
     --eventalign {input[0]} \\
-    --out_dir {config.out_dir}/rna_modifications/m6anet/dataprep/{sample} \\
+    --out_dir "$out" \\
     --n_processes {threads}
+[ -d "$out" ] || { echo "m6anet-dataprep produced no output directory for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1719,13 +2077,17 @@ description = "Detect m6A sites with m6anet"
 when = 'config.protocol == "directRNA" && !config.skip_modification_analysis && !config.skip_m6anet && config.nanopolish_fast5 != ""'
 depends_on = ["m6anet_dataprep"]
 shell = """
+set -euo pipefail
+out={config.out_dir}/rna_modifications/m6anet/inference/{sample}_results
+rm -rf "$out"
 m6anet-run_inference \\
     --input_dir {input[0]} \\
-    --out_dir {config.out_dir}/rna_modifications/m6anet/inference/{sample}_results \\
+    --out_dir "$out" \\
     --batch_size 512 \\
     --n_processes {threads} \\
     --num_iterations 5 \\
     --device cpu
+[ -d "$out" ] || { echo "m6anet-run_inference produced no output directory for {sample}" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -1741,17 +2103,17 @@ conda = "envs/m6anet.yaml"
 #     cDNA/directRNA — off on the default DNA path).
 #     GET_JAFFAL_REF downloads the figshare reference bundle
 #     (https://ndownloader.figshare.com/files/28168755); UNTAR extracts it
-#     into for_jaffal/ (the bundle's own top-level dir — upstream relies on
-#     the archive name, so the port extracts in place like a user-supplied
-#     untar path would). A user-supplied config.jaffal_ref_dir replaces the
-#     download: archives are untarred into the canonical dir
-#     (results/jaffal/for_jaffal, A12 pattern), directories are symlinked.
+#     into for_jaffal/ stripping one common top-level directory (upstream
+#     nf-core UNTAR --strip-components 1) so for_jaffal/JAFFAL.groovy is the
+#     canonical layout. A user-supplied config.jaffal_ref_dir replaces the
+#     download: archives follow the same extraction into
+#     results/jaffal/for_jaffal, directories are used in place.
 #     JAFFAL then runs the bundled JAFFAL.groovy through bpipe with
-#     -p refBase=<ref dir>, exactly like upstream (the -p override points
-#     the stages' refBase at the extracted/user dir instead of the script
-#     dir). Outputs: *.fasta (merged candidate sequences) and *.csv
-#     (jaffa_results) written to the workdir — the port moves them under
-#     results/jaffal/ (upstream publishes them from the workdir verbatim).
+#     -p refBase=<ref dir> in a per-sample mktemp scratch cwd; the fixed
+#     jaffa_results.fasta/.csv files are mapped to the declared
+#     <sample>.fasta/.csv outputs. Extraction is serialized with flock (or a
+#     portable mkdir fallback) and published atomically under the lock so
+#     parallel samples never delete a reference tree another is reading.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "get_jaffal_ref"
@@ -1763,9 +2125,11 @@ shell = """
 ## S3 URL, so retry transient failures with explicit connect/max timeouts;
 ## -f turns HTTP errors into nonzero exits. Download to a temp file and
 ## publish atomically only after a non-empty check so a truncated/empty
-## bundle never becomes the declared output.
+## bundle never becomes the declared output; clear a stale prior output
+## first so a failed rerun cannot leave the old bundle looking current.
 set -euo pipefail
 out={output[0]}
+rm -f "$out"
 tmp="${out}.tmp.$$"
 trap 'rm -f "$tmp"' EXIT
 curl \\
@@ -1804,41 +2168,184 @@ output = [
     "{config.out_dir}/jaffal/{sample}.csv",
 ]
 description = "Detect RNA fusions with JAFFAL (bpipe)"
-depends_on = ["get_jaffal_ref"]
+# The auto-download branch's get_jaffal_ref output is an input below (DAG
+# edge inferred from the declared path). On a user-supplied jaffal_ref_dir,
+# get_jaffal_ref is when-skipped and for_jaffal.tar.gz is absent; optional
+# = "any" keeps jaffal_ref runnable from the existing FASTQ without pruning
+# it, while producing the same scheduling edge on the download branch.
+optional = "any"
 when = 'config.protocol != "DNA" && !config.skip_fusion_analysis'
 shell = """
+set -euo pipefail
+OUT={config.out_dir}/jaffal
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd -P)
+FASTQ={input[0]}
+case "$FASTQ" in
+    /*) ;;
+    *) FASTQ="$PWD/$FASTQ" ;;
+esac
+[ -f "$FASTQ" ] && [ -s "$FASTQ" ] || { echo "jaffal_ref: input FASTQ missing or empty: $FASTQ" >&2; exit 1; }
+
+OUT_FASTA="$OUT/{sample}.fasta"
+OUT_CSV="$OUT/{sample}.csv"
+rm -f "$OUT_FASTA" "$OUT_CSV"
+
+STAGE=""
+TAR_LIST=""
+WORK=""
+TMP_FASTA=""
+TMP_CSV=""
+LOCK_DIR=""
+cleanup() {
+    [ -n "$LOCK_DIR" ] && rmdir "$LOCK_DIR" 2>/dev/null || true
+    [ -n "$STAGE" ] && rm -rf "$STAGE" || true
+    [ -n "$TAR_LIST" ] && rm -f "$TAR_LIST" || true
+    [ -n "$WORK" ] && rm -rf "$WORK" || true
+    [ -n "$TMP_FASTA" ] && rm -f "$TMP_FASTA" || true
+    [ -n "$TMP_CSV" ] && rm -f "$TMP_CSV" || true
+}
+trap cleanup EXIT
+
+REF_CFG={config.jaffal_ref_dir}
 REF=""
-if [ -n "{config.jaffal_ref_dir}" ]; then
-    case "{config.jaffal_ref_dir}" in
+ARCHIVE=""
+case "$REF_CFG" in
     *.tar.gz|*.tgz|*.tar)
-        # Extraction is idempotent: with multiple parallel samples the
-        # first writer wins, the rest reuse the same extracted dir (the
-        # bundle is 4.5G unpacked — re-extracting per sample would
-        # multiply both disk and wall-clock).
-        if [ ! -f {config.out_dir}/jaffal/for_jaffal/JAFFAL.groovy ]; then
-            rm -rf {config.out_dir}/jaffal/for_jaffal
-            mkdir -p {config.out_dir}/jaffal/for_jaffal
-            tar -xzf "{config.jaffal_ref_dir}" -C {config.out_dir}/jaffal/for_jaffal 2>/dev/null \\
-                || tar -xf "{config.jaffal_ref_dir}" -C {config.out_dir}/jaffal/for_jaffal
-        fi
-        REF={config.out_dir}/jaffal/for_jaffal/for_jaffal
+        case "$REF_CFG" in
+            /*) ARCHIVE="$REF_CFG" ;;
+            *) ARCHIVE="$PWD/$REF_CFG" ;;
+        esac
+        ;;
+    "")
+        ARCHIVE={input[1]}
+        case "$ARCHIVE" in
+            /*) ;;
+            *) ARCHIVE="$PWD/$ARCHIVE" ;;
+        esac
         ;;
     *)
-        REF={config.jaffal_ref_dir}
+        REF="$REF_CFG"
+        case "$REF" in
+            /*) ;;
+            *) REF="$PWD/$REF" ;;
+        esac
         ;;
-    esac
-else
-    # Same idempotent extraction guard on the auto-download branch.
-    if [ ! -f {config.out_dir}/jaffal/for_jaffal/JAFFAL.groovy ]; then
-        rm -rf {config.out_dir}/jaffal/for_jaffal
-        mkdir -p {config.out_dir}/jaffal/for_jaffal
-        tar -xzf {input[1]} -C {config.out_dir}/jaffal/for_jaffal
+esac
+
+extract_ref() {
+    if [ -f "$OUT/for_jaffal/JAFFAL.groovy" ]; then
+        return 0
     fi
-    REF={config.out_dir}/jaffal/for_jaffal/for_jaffal
+    [ -f "$ARCHIVE" ] || { echo "jaffal_ref: reference archive not found: $ARCHIVE" >&2; exit 1; }
+    [ -s "$ARCHIVE" ] || { echo "jaffal_ref: reference archive is empty: $ARCHIVE" >&2; exit 1; }
+    STAGE=$(mktemp -d "$OUT/.for_jaffal.extract.XXXXXX")
+    TAR_LIST=$(mktemp "$OUT/.for_jaffal.list.XXXXXX")
+    tar -tf "$ARCHIVE" > "$TAR_LIST"
+    TOP=""
+    TOP_COUNT=0
+    ROOT_FILE=0
+    while IFS= read -r entry; do
+        entry="${entry#./}"
+        [ -n "$entry" ] || continue
+        case "$entry" in
+            */*)
+                first="${entry%%/*}"
+                if [ -z "$TOP" ]; then
+                    TOP="$first"
+                    TOP_COUNT=1
+                elif [ "$first" != "$TOP" ]; then
+                    TOP_COUNT=2
+                fi
+                ;;
+            *) ROOT_FILE=1 ;;
+        esac
+    done < "$TAR_LIST"
+    ## Mirror upstream nf-core UNTAR: strip one common top-level directory
+    ## (e.g. the bundle dir for_jaffal/), otherwise extract verbatim.
+    if [ "$TOP_COUNT" -eq 1 ] && [ "$ROOT_FILE" -eq 0 ] && [ -n "$TOP" ]; then
+        tar -xf "$ARCHIVE" -C "$STAGE" --strip-components 1
+    else
+        tar -xf "$ARCHIVE" -C "$STAGE"
+    fi
+    SRC="$STAGE"
+    if [ ! -f "$SRC/JAFFAL.groovy" ]; then
+        FOUND=""
+        for cand in "$STAGE"/*/JAFFAL.groovy; do
+            [ -f "$cand" ] || continue
+            [ -z "$FOUND" ] || { echo "jaffal_ref: multiple JAFFAL.groovy files in $ARCHIVE" >&2; exit 1; }
+            FOUND="${cand%/JAFFAL.groovy}"
+        done
+        [ -n "$FOUND" ] || { echo "jaffal_ref: JAFFAL.groovy missing from archive $ARCHIVE" >&2; exit 1; }
+        SRC="$FOUND"
+    fi
+    REF="$OUT/for_jaffal"
+    ## Publish atomically under the extraction lock. A valid tree
+    ## (JAFFAL.groovy sentinel) is returned above and never removed; only a
+    ## missing/partial tree is swapped out, after the replacement is staged.
+    if [ -e "$REF" ]; then
+        OLD="$OUT/.for_jaffal.old.$$"
+        rm -rf "$OLD"
+        mv "$REF" "$OLD"
+        if ! mv "$SRC" "$REF"; then
+            mv "$OLD" "$REF" || true
+            echo "jaffal_ref: failed to publish extracted reference into $REF" >&2
+            exit 1
+        fi
+        rm -rf "$OLD"
+    else
+        mv "$SRC" "$REF"
+    fi
+    [ -f "$REF/JAFFAL.groovy" ] || { echo "jaffal_ref: extracted reference has no JAFFAL.groovy: $REF" >&2; exit 1; }
+}
+
+if [ -n "$ARCHIVE" ]; then
+    REF="$OUT/for_jaffal"
+    LOCK_FILE="$OUT/.for_jaffal.lock"
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$LOCK_FILE"
+        flock -w 1800 9
+        extract_ref
+        flock -u 9
+        exec 9>&-
+    else
+        ## Portable fallback for hosts without util-linux flock.
+        LOCK_DIR="$OUT/.for_jaffal.lock.d"
+        tries=0
+        while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 1800 ]; then
+                echo "jaffal_ref: timed out waiting for reference extraction lock" >&2
+                exit 1
+            fi
+            sleep 1
+        done
+        extract_ref
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+        LOCK_DIR=""
+    fi
+    [ -f "$REF/JAFFAL.groovy" ] || { echo "jaffal_ref: reference missing JAFFAL.groovy: $REF" >&2; exit 1; }
+else
+    [ -d "$REF" ] || { echo "jaffal_ref: jaffal_ref_dir is not a directory: $REF" >&2; exit 1; }
+    [ -f "$REF/JAFFAL.groovy" ] || { echo "jaffal_ref: jaffal_ref_dir has no JAFFAL.groovy: $REF" >&2; exit 1; }
 fi
 
-bpipe run -p refBase=$REF $REF/JAFFAL.groovy {input[0]}
-mv *.fasta *.csv {config.out_dir}/jaffal/
+## Per-sample scratch cwd: bpipe/JAFFAL writes intermediate dirs and fixed
+## jaffa_results.fasta/.csv names in the current directory; parallel sample
+## instances must never share it (or move each other's *.fasta *.csv).
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-jaffal.{sample}.XXXXXX")
+(
+    cd "$WORK"
+    bpipe run -p "refBase=$REF" "$REF/JAFFAL.groovy" "$FASTQ"
+)
+[ -f "$WORK/jaffa_results.fasta" ] || { echo "jaffal_ref: bpipe produced no jaffa_results.fasta for {sample}" >&2; exit 1; }
+[ -f "$WORK/jaffa_results.csv" ] || { echo "jaffal_ref: bpipe produced no jaffa_results.csv for {sample}" >&2; exit 1; }
+TMP_FASTA="$OUT/{sample}.fasta.tmp.$$"
+TMP_CSV="$OUT/{sample}.csv.tmp.$$"
+cp "$WORK/jaffa_results.fasta" "$TMP_FASTA"
+cp "$WORK/jaffa_results.csv" "$TMP_CSV"
+mv -f "$TMP_FASTA" "$OUT_FASTA"
+mv -f "$TMP_CSV" "$OUT_CSV"
 """
 
 [rules.resources]
