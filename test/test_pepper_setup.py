@@ -67,10 +67,22 @@ def make_tar_gz(members):
     return buf.getvalue()
 
 
+def make_tar_bz2(members):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tf:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
 def main():
     mod = load_setup_module()
     with tempfile.TemporaryDirectory(prefix="oxo-pepper-setup-test-") as tmp:
-        # 1. CMake patching pins both fetches to verified local files.
+        # 1. CMake patching uses the verified staged htslib tree and pins the
+        #    pybind11 fetch to the verified local archive.
         src = os.path.join(tmp, "src")
         mod_dir = os.path.join(src, "pepper", "modules")
         os.makedirs(mod_dir)
@@ -80,18 +92,73 @@ def main():
                      "        PREFIX x)\n")
         with open(os.path.join(mod_dir, "pybind11.cmake"), "w") as fh:
             fh.write('set(PYBIND11_URL "https://github.com/pybind/pybind11/archive/v${PYBIND11_VERSION}.tar.gz")\n'
-                     "file(DOWNLOAD ${PYBIND11_URL} ${PYBIND11_DOWNLOAD_PATH})\n")
-        hts = os.path.join(tmp, "htslib-1.9.tar.bz2")
+                     "file(DOWNLOAD ${PYBIND11_URL} ${PYBIND11_DOWNLOAD_PATH})\n"
+                     "add_subdirectory(${PYBIND11_EXTRACTED_PATH})\n")
+        staged = os.path.join(tmp, "staged-htslib")
+        os.makedirs(staged)
         pyb = os.path.join(tmp, "pybind11-v2.6.2.tar.gz")
-        open(hts, "wb").write(b"h")
         open(pyb, "wb").write(b"p")
-        mod._patch_pepper_cmake(src, hts, pyb)
+        mod._patch_pepper_cmake(src, staged, pyb)
         hts_text = open(os.path.join(mod_dir, "htslib.cmake")).read()
         pyb_text = open(os.path.join(mod_dir, "pybind11.cmake")).read()
-        assert "URL_HASH SHA256=" + mod.HTSLIB_1_9["sha256"] in hts_text, hts_text
+        assert 'SOURCE_DIR "%s"' % staged in hts_text, hts_text
+        assert 'DOWNLOAD_COMMAND ""' in hts_text, hts_text
         assert "https://github.com/samtools/htslib" not in hts_text, hts_text
         assert "EXPECTED_HASH SHA256=${PYBIND11_SHA256}" in pyb_text, pyb_text
         assert "https://github.com/pybind/pybind11" not in pyb_text, pyb_text
+        assert ("add_subdirectory(${PYBIND11_EXTRACTED_PATH} "
+                "${CMAKE_BINARY_DIR}/pybind11-build)") in pyb_text, pyb_text
+
+        # 1b. htslib aux staging fails closed and applies the autoconf 2.71
+        #     canonical-host fix before CMake runs.
+        aux = os.path.join(tmp, "automake-libdir")
+        os.makedirs(aux)
+        for name in mod.HTSLIB_AUX_FILES:
+            path = os.path.join(aux, name)
+            with open(path, "w") as fh:
+                fh.write("#!/bin/sh\necho " + name + "\n")
+            os.chmod(path, 0o755)
+        hs = os.path.join(tmp, "htslib-prep")
+        os.makedirs(os.path.join(hs, "htslib"))
+        with open(os.path.join(hs, "configure.ac"), "w") as fh:
+            fh.write("AC_INIT([x], [1])\n" + mod.HTSLIB_HOST_ALIAS_OLD + "  *-linux*) ;;\nesac\n")
+        open(os.path.join(hs, "htslib", "hts.h"), "w").write("/* h */\n")
+        mod._prepare_htslib(hs, aux)
+        ac = open(os.path.join(hs, "configure.ac")).read()
+        assert "basic_host=${host_alias:-unknown-`uname -s`}" in ac, ac
+        assert "host_alias=unknown-" not in ac, ac
+        for name in mod.HTSLIB_AUX_FILES:
+            path = os.path.join(hs, name)
+            assert os.path.getsize(path) > 0 and os.access(path, os.X_OK), path
+        os.remove(os.path.join(aux, "config.sub"))
+        try:
+            mod._stage_htslib_aux(hs, aux)
+        except RuntimeError as exc:
+            assert "config.sub" in str(exc), str(exc)
+        else:
+            raise AssertionError("missing config.sub was accepted")
+        open(os.path.join(aux, "config.sub"), "w").close()
+        try:
+            mod._validate_htslib_aux(aux)
+        except RuntimeError as exc:
+            assert "config.sub" in str(exc), str(exc)
+        else:
+            raise AssertionError("empty config.sub was accepted")
+        try:
+            mod._stage_htslib_aux(os.path.join(tmp, "nope"), aux)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("missing htslib source directory was accepted")
+        bad = os.path.join(tmp, "bad-htslib")
+        os.makedirs(bad)
+        open(os.path.join(bad, "configure.ac"), "w").write("AC_INIT([x], [1])\n")
+        try:
+            mod._patch_htslib_configure_ac(bad)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("unexpected htslib configure.ac was accepted")
 
         # 2. Pinned archive fetch + safe extraction from a content-addressed cache.
         archive = make_tar_gz([("demo-deadbeef/README", b"hello"), ("demo-deadbeef/sub/a.txt", b"a")])
@@ -107,6 +174,12 @@ def main():
         mod._fetch_tree(artifact, dest, work, cache_root=cache)
         assert open(os.path.join(dest, "README"), "rb").read() == b"hello"
         assert open(os.path.join(dest, "sub", "a.txt"), "rb").read() == b"a"
+        bz2_archive = make_tar_bz2([("demo-bz2/README", b"bz2")])
+        bz2_path = os.path.join(tmp, "demo.tar.bz2")
+        open(bz2_path, "wb").write(bz2_archive)
+        bz2_dest = os.path.join(tmp, "tree-bz2")
+        mod._extract_archive(bz2_path, bz2_dest, "demo.tar.bz2")
+        assert open(os.path.join(bz2_dest, "README"), "rb").read() == b"bz2"
 
         # 3. Layer extraction uses cache without requesting a registry token and
         #    rejects unsafe member paths.

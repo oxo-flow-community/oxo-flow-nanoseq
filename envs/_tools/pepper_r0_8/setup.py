@@ -14,8 +14,11 @@ packages on the fleet:
 
 Everything is staged at environment-build time; the compute node never needs
 outbound access. Every fetched source archive is pinned by exact size + SHA-256
-and the CMake modules are patched to use the verified local copies; Docker
-model layers are pinned by digest + size; GCS DeepVariant zipapps are pinned by
+and the CMake modules are patched to use the verified local copies; the pinned
+automake package supplies the autotools auxiliary scripts staged into both
+htslib trees (and htslib's configure.ac gets the upstream 1.17 host-alias fix)
+so autoconf 2.71-generated configure scripts run cleanly; Docker model layers
+are pinned by digest + size; GCS DeepVariant zipapps are pinned by
 generation + md5 + size. Build-time login-side egress is therefore required to
 GitHub (codeload/release assets), Google storage.googleapis.com, and
 auth.docker.io/registry-1.docker.io, in addition to conda/PyPI. Set
@@ -95,8 +98,8 @@ SONLIB_TREE = {
     "size": 278957,
     "sha256": "b9993a19e440eca6fa498c2e0ee0ec466c2a18d651455a39da322eba6b31b7ff",
 }
-# Source archives fetched by PEPPER's own CMake modules, staged and verified
-# here so CMake never pulls an unverified remote URL.
+# Source archives used by PEPPER's own CMake modules, staged, verified,
+# extracted and patched here so CMake never pulls an unverified remote URL.
 HTSLIB_1_9 = {
     "url": "https://github.com/samtools/htslib/releases/download/1.9/htslib-1.9.tar.bz2",
     "size": 1178859,
@@ -107,6 +110,36 @@ PYBIND11_2_6_2 = {
     "size": 647954,
     "sha256": "8ff2fff22df038f5cd02cea8af56622bc67f5b64534f1b83b9f133b8366acff2",
 }
+
+# htslib's configure.ac uses AC_SYS_LARGEFILE; autoconf 2.71 makes that require
+# AC_CANONICAL_HOST, so the generated configure needs config.guess/config.sub.
+# Both pinned htslib trees ship configure.ac but omit these generated aux files
+# (and the htslib 1.9 release tarball omits them too).  Stage the copies from
+# the pinned conda automake package instead of downloading anything at build
+# time; fail closed if any file is missing.
+HTSLIB_AUX_FILES = (
+    "config.guess",
+    "config.sub",
+    "install-sh",
+    "missing",
+    "compile",
+    "depcomp",
+)
+# htslib assigned its OS-detection fallback to $host_alias, which autoconf
+# 2.71's canonical-host check then tries to canonicalize as "unknown-Linux"
+# and rejects.  Upstream htslib 1.17 fixed this by using a separate
+# basic_host variable; apply the same fix to both pinned trees.
+HTSLIB_HOST_ALIAS_OLD = (
+    'test -n "$host_alias" || host_alias=unknown-`uname -s`\n'
+    'AC_MSG_CHECKING([shared library type for $host_alias])\n'
+    'case $host_alias in\n'
+)
+HTSLIB_HOST_ALIAS_NEW = (
+    'basic_host=${host_alias:-unknown-`uname -s`}\n'
+    'AC_MSG_CHECKING([shared library type for $basic_host])\n'
+    'case $basic_host in\n'
+)
+AUX_TIMEOUT = 60
 
 DOWNLOAD_TIMEOUT = int(os.environ.get("OXO_PEPPER_DOWNLOAD_TIMEOUT", "300"))
 CONFIGURE_TIMEOUT = int(os.environ.get("OXO_PEPPER_CONFIGURE_TIMEOUT", "600"))
@@ -149,8 +182,97 @@ def _tool_env():
     env["HDF5_ROOT"] = PREFIX
     env["PKG_CONFIG_PATH"] = os.path.join(PREFIX, "lib", "pkgconfig")
     lib = os.path.join(PREFIX, "lib")
+    include = os.path.join(PREFIX, "include")
+    # The conda compiler does not search $PREFIX/include or $PREFIX/lib by
+    # itself (that normally comes from conda activation scripts, which pip's
+    # build-isolation subprocess does not source).  CPATH/LIBRARY_PATH make
+    # autoconf's zlib checks and CMake's htslib/Margin/PEPPER compiles resolve
+    # the env's pinned headers and libraries.
+    env["CPATH"] = include + ((":" + env["CPATH"]) if env.get("CPATH") else "")
+    env["LIBRARY_PATH"] = lib + ((":" + env["LIBRARY_PATH"]) if env.get("LIBRARY_PATH") else "")
     env["LD_LIBRARY_PATH"] = lib + ((":" + env["LD_LIBRARY_PATH"]) if env.get("LD_LIBRARY_PATH") else "")
     return env, cc, cxx
+
+
+def _validate_htslib_aux(aux_dir):
+    missing, empty = [], []
+    for name in HTSLIB_AUX_FILES:
+        path = os.path.join(aux_dir, name)
+        if not os.path.isfile(path):
+            missing.append(name)
+        elif os.path.getsize(path) == 0:
+            empty.append(name)
+    if missing or empty:
+        details = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if empty:
+            details.append("empty: " + ", ".join(empty))
+        raise RuntimeError(
+            "PEPPER env build: required htslib autotools auxiliary files are "
+            "unavailable in %s (%s); is the pinned automake package installed?"
+            % (aux_dir, "; ".join(details)))
+
+
+def _automake_aux_dir(env):
+    automake = _find_tool(["automake"])
+    try:
+        proc = subprocess.run(
+            [automake, "--print-libdir"], cwd=HERE, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=AUX_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("PEPPER env build: could not run %s --print-libdir: %s" % (automake, exc))
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError("PEPPER env build: automake --print-libdir failed (rc=%d): %s"
+                           % (proc.returncode, detail))
+    libdir = proc.stdout.decode("utf-8", "replace").strip()
+    if not libdir:
+        raise RuntimeError("PEPPER env build: automake --print-libdir returned an empty path")
+    aux_dir = os.path.abspath(libdir)
+    if not os.path.isdir(aux_dir):
+        raise RuntimeError("PEPPER env build: automake libdir does not exist: %s" % aux_dir)
+    _validate_htslib_aux(aux_dir)
+    return aux_dir
+
+
+def _stage_htslib_aux(src, aux_dir):
+    if not os.path.isdir(src):
+        raise RuntimeError("PEPPER env build: htslib source directory missing: %s" % src)
+    aux_dir = os.path.abspath(aux_dir)
+    _validate_htslib_aux(aux_dir)
+    for name in HTSLIB_AUX_FILES:
+        source = os.path.join(aux_dir, name)
+        target = os.path.join(src, name)
+        tmp = target + ".tmp"
+        shutil.copyfile(source, tmp)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, target)
+    for name in HTSLIB_AUX_FILES:
+        target = os.path.join(src, name)
+        if (not os.path.isfile(target) or os.path.getsize(target) == 0
+                or not os.access(target, os.X_OK)):
+            raise RuntimeError("PEPPER env build: failed to stage executable htslib "
+                               "auxiliary file: %s" % target)
+
+
+def _patch_htslib_configure_ac(src):
+    configure_ac = os.path.join(src, "configure.ac")
+    if not os.path.isfile(configure_ac):
+        raise RuntimeError("PEPPER env build: htslib source tree is missing configure.ac: %s" % src)
+    with open(configure_ac, encoding="utf-8") as fh:
+        text = fh.read()
+    text = _replace_once(text, HTSLIB_HOST_ALIAS_OLD, HTSLIB_HOST_ALIAS_NEW,
+                         "htslib configure.ac host-alias block")
+    with open(configure_ac, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _prepare_htslib(src, aux_dir):
+    if not os.path.isdir(src):
+        raise RuntimeError("PEPPER env build: htslib source directory missing: %s" % src)
+    _patch_htslib_configure_ac(src)
+    _stage_htslib_aux(src, aux_dir)
 
 
 def _run(cmd, cwd, env, timeout=BUILD_TIMEOUT):
@@ -270,45 +392,50 @@ def _fetch_pinned(url, dest, size, sha256, label, headers=None, timeout=DOWNLOAD
     return dest
 
 
+def _extract_archive(archive, dest, label):
+    """Safely extract a pinned tar archive (any compression) with the top dir stripped."""
+    os.makedirs(dest, exist_ok=True)
+    dest_abs = os.path.abspath(dest)
+    with tarfile.open(archive, "r:*") as tf:
+        for member in tf.getmembers():
+            raw = member.name
+            if not raw or raw.startswith("/") or ".." in raw.split("/"):
+                raise RuntimeError("unsafe archive member in %s: %r" % (label, raw))
+            parts = raw.split("/", 1)
+            if len(parts) < 2 or not parts[1]:
+                continue
+            rel = posixpath.normpath(parts[1])
+            if rel in (".", "..") or rel.startswith("../") or rel.startswith("/"):
+                raise RuntimeError("unsafe archive member in %s: %r" % (label, raw))
+            target = os.path.abspath(os.path.join(dest, rel))
+            if not (target == dest_abs or target.startswith(dest_abs + os.sep)):
+                raise RuntimeError("archive member escapes destination in %s: %r" % (label, raw))
+            if member.isdir():
+                os.makedirs(target, exist_ok=True)
+            elif member.isfile():
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with tf.extractfile(member) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                os.chmod(target, member.mode & 0o777)
+            elif member.issym():
+                link = member.linkname
+                if link.startswith("/") or ".." in link.split("/"):
+                    raise RuntimeError("unsafe symlink in %s: %r" % (label, raw))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if not os.path.lexists(target):
+                    os.symlink(link, target)
+            elif member.islnk():
+                raise RuntimeError("hard links are not supported in %s: %r" % (label, raw))
+
+
 def _fetch_tree(artifact, dest, work, cache_root=None):
     """Fetch a pinned GitHub codeload tarball and extract it with the top dir stripped."""
-    os.makedirs(dest, exist_ok=True)
     staging = tempfile.mkdtemp(prefix="fetch-", dir=work)
     try:
         archive = os.path.join(staging, "source.tar.gz")
         _fetch_pinned(artifact["url"], archive, artifact["size"], artifact["sha256"],
                       artifact["url"], cache_root=cache_root)
-        dest_abs = os.path.abspath(dest)
-        with tarfile.open(archive, "r:gz") as tf:
-            for member in tf.getmembers():
-                raw = member.name
-                if not raw or raw.startswith("/") or ".." in raw.split("/"):
-                    raise RuntimeError("unsafe archive member in %s: %r" % (artifact["url"], raw))
-                parts = raw.split("/", 1)
-                if len(parts) < 2 or not parts[1]:
-                    continue
-                rel = posixpath.normpath(parts[1])
-                if rel in (".", "..") or rel.startswith("../") or rel.startswith("/"):
-                    raise RuntimeError("unsafe archive member in %s: %r" % (artifact["url"], raw))
-                target = os.path.abspath(os.path.join(dest, rel))
-                if not (target == dest_abs or target.startswith(dest_abs + os.sep)):
-                    raise RuntimeError("archive member escapes destination in %s: %r" % (artifact["url"], raw))
-                if member.isdir():
-                    os.makedirs(target, exist_ok=True)
-                elif member.isfile():
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with tf.extractfile(member) as src, open(target, "wb") as out:
-                        shutil.copyfileobj(src, out)
-                    os.chmod(target, member.mode & 0o777)
-                elif member.issym():
-                    link = member.linkname
-                    if link.startswith("/") or ".." in link.split("/"):
-                        raise RuntimeError("unsafe symlink in %s: %r" % (artifact["url"], raw))
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    if not os.path.lexists(target):
-                        os.symlink(link, target)
-                elif member.islnk():
-                    raise RuntimeError("hard links are not supported in %s: %r" % (artifact["url"], raw))
+        _extract_archive(archive, dest, artifact["url"])
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -334,12 +461,19 @@ def _file_url(path):
     return "file://" + urllib.parse.quote(os.path.abspath(path))
 
 
-def _patch_pepper_cmake(src, htslib_archive, pybind_archive):
+def _cmake_path(path):
+    return os.path.abspath(path).replace("\\", "/").replace('"', '\\"')
+
+
+def _patch_pepper_cmake(src, staged_htslib, pybind_archive):
     htslib_cmake = os.path.join(src, "pepper", "modules", "htslib.cmake")
     text = open(htslib_cmake, encoding="utf-8").read()
-    old = "URL https://github.com/samtools/htslib/releases/download/1.9/htslib-1.9.tar.bz2"
-    new = "URL %s\n        URL_HASH SHA256=%s" % (_file_url(htslib_archive), HTSLIB_1_9["sha256"])
-    open(htslib_cmake, "w", encoding="utf-8").write(_replace_once(text, old, new, "htslib.cmake"))
+    old = ("URL https://github.com/samtools/htslib/releases/download/1.9/"
+           "htslib-1.9.tar.bz2\n")
+    new = ('SOURCE_DIR "%s"\n'
+           '        DOWNLOAD_COMMAND ""\n' % _cmake_path(staged_htslib))
+    text = _replace_once(text, old, new, "htslib.cmake URL")
+    open(htslib_cmake, "w", encoding="utf-8").write(text)
 
     pybind_cmake = os.path.join(src, "pepper", "modules", "pybind11.cmake")
     text = open(pybind_cmake, encoding="utf-8").read()
@@ -350,16 +484,23 @@ def _patch_pepper_cmake(src, htslib_archive, pybind_archive):
     old_dl = "file(DOWNLOAD ${PYBIND11_URL} ${PYBIND11_DOWNLOAD_PATH})"
     new_dl = ("file(DOWNLOAD ${PYBIND11_URL} ${PYBIND11_DOWNLOAD_PATH}\n"
               "        EXPECTED_HASH SHA256=${PYBIND11_SHA256})")
-    open(pybind_cmake, "w", encoding="utf-8").write(_replace_once(text, old_dl, new_dl, "pybind11.cmake download"))
+    text = _replace_once(text, old_dl, new_dl, "pybind11.cmake download")
+    old_add = "add_subdirectory(${PYBIND11_EXTRACTED_PATH})"
+    new_add = ("add_subdirectory(${PYBIND11_EXTRACTED_PATH} "
+               "${CMAKE_BINARY_DIR}/pybind11-build)")
+    text = _replace_once(text, old_add, new_add, "pybind11.cmake add_subdirectory")
+    open(pybind_cmake, "w", encoding="utf-8").write(text)
 
 
-def _build_margin(data_root, work, env, cc, cxx, cache_root=None):
+def _build_margin(data_root, work, env, cc, cxx, aux_dir, cache_root=None):
     src = os.path.join(work, "margin")
     _fetch_tree(MARGIN_TREE, src, work, cache_root=cache_root)
-    _fetch_tree(HTSLIB_TREE, os.path.join(src, "externalTools", "htslib"), work, cache_root=cache_root)
+    htslib_src = os.path.join(src, "externalTools", "htslib")
+    _fetch_tree(HTSLIB_TREE, htslib_src, work, cache_root=cache_root)
     _fetch_tree(SONLIB_TREE, os.path.join(src, "externalTools", "sonLib"), work, cache_root=cache_root)
     if not os.path.isfile(os.path.join(src, "CMakeLists.txt")):
         raise RuntimeError("margin source tree is missing CMakeLists.txt")
+    _prepare_htslib(htslib_src, aux_dir)
     bdir = os.path.join(work, "margin-build")
     os.makedirs(bdir)
     cmake = _find_tool(["cmake"])
@@ -377,7 +518,7 @@ def _build_margin(data_root, work, env, cc, cxx, cache_root=None):
     shutil.copytree(os.path.join(src, "params"), os.path.join(dest, "params"), dirs_exist_ok=True)
 
 
-def _build_pepper(data_root, work, env, cc, cxx, cache_root=None):
+def _build_pepper(data_root, work, env, cc, cxx, aux_dir, cache_root=None):
     src = os.path.join(work, "pepper")
     _fetch_tree(PEPPER_TREE, src, work, cache_root=cache_root)
     if not os.path.isfile(os.path.join(src, "CMakeLists.txt")):
@@ -388,7 +529,13 @@ def _build_pepper(data_root, work, env, cc, cxx, cache_root=None):
                   "htslib-1.9.tar.bz2", cache_root=cache_root)
     _fetch_pinned(PYBIND11_2_6_2["url"], pybind_archive, PYBIND11_2_6_2["size"], PYBIND11_2_6_2["sha256"],
                   "pybind11 v2.6.2", cache_root=cache_root)
-    _patch_pepper_cmake(src, htslib_archive, pybind_archive)
+    staged_htslib = os.path.join(work, "pepper-htslib-1.9")
+    _extract_archive(htslib_archive, staged_htslib, "htslib-1.9.tar.bz2")
+    for required in ("configure.ac", "Makefile", "htslib/hts.h"):
+        if not os.path.isfile(os.path.join(staged_htslib, required)):
+            raise RuntimeError("htslib-1.9 source tree is missing %s" % required)
+    _prepare_htslib(staged_htslib, aux_dir)
+    _patch_pepper_cmake(src, staged_htslib, pybind_archive)
     bdir = os.path.join(work, "pepper-build")
     os.makedirs(bdir)
     cmake = _find_tool(["cmake"])
@@ -482,9 +629,10 @@ class BuildPyWithArtifacts(build_py):
         cache_root = _cache_root()
         try:
             env, cc, cxx = _tool_env()
+            aux_dir = _automake_aux_dir(env)
             _fetch_dv_binaries(data_root)
-            _build_margin(data_root, work, env, cc, cxx, cache_root=cache_root)
-            _build_pepper(data_root, work, env, cc, cxx, cache_root=cache_root)
+            _build_margin(data_root, work, env, cc, cxx, aux_dir, cache_root=cache_root)
+            _build_pepper(data_root, work, env, cc, cxx, aux_dir, cache_root=cache_root)
             layers = json.load(open(os.path.join(HERE, PKG, "layers.json"), encoding="utf-8"))
             for layer in layers["layers"]:
                 _extract_layer(layer, data_root, work, cache_root, _registry_token)

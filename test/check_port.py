@@ -285,7 +285,9 @@ def main():
     pep_setup = read(os.path.join(ROOT, "envs/_tools/pepper_r0_8/setup.py"))
     for need in ("HTSLIB_1_9", "PYBIND11_2_6_2", "PEPPER_TREE", "MARGIN_TREE",
                  "HTSLIB_TREE", "SONLIB_TREE", "OXO_PEPPER_ARTIFACT_CACHE",
-                 "EXPECTED_HASH SHA256", "URL_HASH SHA256", "posixpath.normpath"):
+                 "EXPECTED_HASH SHA256", "SOURCE_DIR", "DOWNLOAD_COMMAND",
+                 "HTSLIB_AUX_FILES", "basic_host=${host_alias:-unknown",
+                 "posixpath.normpath"):
         check(need in pep_setup, "PEPPER setup.py missing %r" % need)
     for forbidden in ("/tmp/oxo-pepper-layer", "lstrip(\"./\")", "dest + \".part\""):
         check(forbidden not in pep_setup, "PEPPER setup.py still contains %r" % forbidden)
@@ -327,6 +329,7 @@ def main():
             "pytorch=1.10.0", "torchvision=0.11.2", "unzip=6.0",
             "tensorflow=2.7.0", "PyYAML==5.4.1", "onnx==1.10.0",
             "onnxruntime=1.10.0", "pysam=0.19.1", "setuptools==70.3.0",
+            "automake=1.16.5=pl5321ha770c72_0",
         ),
     }
     for spec_rel, needles in specs.items():
