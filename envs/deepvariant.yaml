@@ -1,0 +1,35 @@
+# DeepVariant 1.4.0 short-variant calling (variant_caller = "deepvariant").
+#
+# Replaces docker = "google/deepvariant:1.4.0". Upstream's v1.4.0 release
+# runtime is Python 3.8 + TensorFlow 2.7.0 (google/deepvariant v1.4.0
+# settings.sh/run-prereq.sh); conda-forge supplies TF 2.7.0 CPU with matching
+# protobuf 3.19.6 (the release script's pip protobuf 3.13 conflicts with the
+# conda TF libprotobuf 3.19). bioconda deepvariant=1.4.0 is unsolvable on the
+# fleet (requires tensorflow-estimator 2.0.* from Anaconda's ToS-gated default
+# channel) and still ships no run_deepvariant CLI, so the local installer
+# fetches the official prebuilt binaries and WGS model from Google's public
+# GCS bucket (pinned GCS generation + md5).
+name: deepvariant
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.8
+  - tensorflow=2.7.0=cpu_py38*
+  - numpy=1.19.2
+  - pandas=1.2.4
+  - altair=4.1.0
+  - jsonschema=3.2.0
+  - protobuf=3.19.6
+  - scipy
+  - pysam
+  - pillow
+  - ipython
+  - parallel
+  - samtools=1.15.1
+  - bcftools=1.15.1
+  - pip
+  - pip:
+      - ./_tools/deepvariant_1_4_0
+      # Pinned tag required by the v1.4.0 release prerequisites.
+      - tf-slim @ git+https://github.com/google-research/tf-slim.git@v1.1.0

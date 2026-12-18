@@ -1,0 +1,68 @@
+{
+ "version": "1.4.0",
+ "objects": [
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.4.0/DeepVariant-1.4.0/call_variants.zip?generation=1654190860652682",
+   "path": "bin/call_variants.zip",
+   "size": 8021502,
+   "md5": "ivDOQh3Khc3bFwZn8c259A==",
+   "generation": "1654190860652682"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.4.0/DeepVariant-1.4.0/make_examples.zip?generation=1654190862545004",
+   "path": "bin/make_examples.zip",
+   "size": 8124303,
+   "md5": "FET9msMYpbMo46b73UnHmQ==",
+   "generation": "1654190862545004"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.4.0/DeepVariant-1.4.0/postprocess_variants.zip?generation=1654190865864366",
+   "path": "bin/postprocess_variants.zip",
+   "size": 8055879,
+   "md5": "lofZKxZ2aizKA64gH5c4rQ==",
+   "generation": "1654190865864366"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.4.0/DeepVariant-1.4.0/runtime_by_region_vis.zip?generation=1654190866086098",
+   "path": "bin/runtime_by_region_vis.zip",
+   "size": 144808,
+   "md5": "2GotBAPbNY7eXZqnsOYg0g==",
+   "generation": "1654190866086098"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.4.0/DeepVariant-1.4.0/vcf_stats_report.zip?generation=1654190867692524",
+   "path": "bin/vcf_stats_report.zip",
+   "size": 7961635,
+   "md5": "radTSQW8Jor3geQaxRaoMw==",
+   "generation": "1654190867692524"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.4.0/DeepVariant-inception_v3-1.4.0%2Bdata-wgs_standard/model.ckpt.data-00000-of-00001?generation=1653969981309429",
+   "path": "models/wgs/model.ckpt.data-00000-of-00001",
+   "size": 348685880,
+   "md5": "lSaGq9UpvahHLDjKXkyOMQ==",
+   "generation": "1653969981309429"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.4.0/DeepVariant-inception_v3-1.4.0%2Bdata-wgs_standard/model.ckpt.example_info.json?generation=1653969996535131",
+   "path": "models/wgs/model.ckpt.example_info.json",
+   "size": 83,
+   "md5": "x0mlq4RI0FpgIvb1L2vE7Q==",
+   "generation": "1653969996535131"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.4.0/DeepVariant-inception_v3-1.4.0%2Bdata-wgs_standard/model.ckpt.index?generation=1653969993491389",
+   "path": "models/wgs/model.ckpt.index",
+   "size": 18542,
+   "md5": "aB4pBKBDY6WlYd8qVKseNA==",
+   "generation": "1653969993491389"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.4.0/DeepVariant-inception_v3-1.4.0%2Bdata-wgs_standard/model.ckpt.meta?generation=1653969995021611",
+   "path": "models/wgs/model.ckpt.meta",
+   "size": 33834539,
+   "md5": "9++YsZv772RmAS+4UA+BOQ==",
+   "generation": "1653969995021611"
+  }
+ ]
+}

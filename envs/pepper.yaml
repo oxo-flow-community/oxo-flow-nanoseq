@@ -1,0 +1,59 @@
+# PEPPER-Margin-DeepVariant r0.8 CPU variant calling
+# (variant_caller = "pepper_margin_deepvariant").
+#
+# Replaces docker.io/kishwars/pepper_deepvariant:r0.8. That image bundles
+# PEPPER (commit a796f0d), Margin (release_prep commit 69f6fff), DeepVariant
+# 1.3.0 and the PEPPER V8 / ONT DeepVariant models; none of PEPPER/Margin or
+# those models has a bioconda/conda-forge package. The repo-local installer
+# (./_tools/pepper_r0_8) builds PEPPER and Margin from pinned source tarballs,
+# fetches the official DeepVariant 1.3.0 prebuilt binaries from Google's GCS
+# bucket (pinned generation + md5), and extracts the pinned V8/ONT models from
+# two sha256-pinned upstream image layers. It installs run_deepvariant,
+# pepper_variant, margin and run_pepper_margin_deepvariant on PATH.
+#
+# Python 3.8 / numpy 1.19.5 matches the image's DeepVariant 1.3.0 runtime
+# (TF 2.5.0 comes from PyPI because conda-forge has no 2.5.0 build); PyTorch
+# 1.11 CPU + torchvision 0.12 are the nearest conda-forge CPU pair to the
+# image's torch 1.10.0+cpu. The env is CPU-only; deepvariant_gpu=true is not
+# supported by this env.
+name: pepper
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.8
+  - numpy=1.19.5
+  - h5py=2.10.0
+  - pytorch=1.11.0=cpu_py38*
+  - torchvision=0.12.0=cpu_py38*
+  - onnxruntime=1.10.0
+  - hyperopt=0.2.7
+  - cython>=0.29.12
+  - pyyaml
+  - intervaltree
+  - pysam=0.19.1
+  - pandas=1.2.4
+  - altair=4.1.0
+  - jsonschema=3.2.0
+  - scipy
+  - pillow
+  - ipython
+  - samtools=1.15.1
+  - bcftools=1.15.1
+  - parallel
+  # Build toolchain for PEPPER (CMake + pybind11/htslib) and Margin.
+  - cmake=3.22.3
+  - make
+  - autoconf=2.71
+  - gcc_linux-64=10.4.0
+  - gxx_linux-64=10.4.0
+  - pkg-config
+  - zlib
+  - bzip2
+  - xz
+  - perl
+  - git
+  - pip
+  - pip:
+      - ./_tools/pepper_r0_8
+      - tensorflow==2.5.0

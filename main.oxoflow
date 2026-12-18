@@ -1086,7 +1086,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/medaka:1.4.4--py38h130def0_0"
+conda = "envs/medaka.yaml"
 
 [[rules]]
 name = "medaka_bgzip_vcf"
@@ -1134,11 +1134,11 @@ output = [
     "{config.out_dir}/variant_calling/deepvariant/{sample}.vcf.gz",
     "{config.out_dir}/variant_calling/deepvariant/{sample}.g.vcf.gz",
 ]
-description = "Call short variants with DeepVariant (docker-only upstream)"
+description = "Call short variants with DeepVariant (conda env; upstream is docker-only)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "deepvariant"'
 shell = """
 ## ext.args = "--model_type WGS" (upstream modules.config)
-/opt/deepvariant/bin/run_deepvariant \\
+run_deepvariant \\
     --ref={config.reference} \\
     --reads={input[0]} \\
     --output_vcf={config.out_dir}/variant_calling/deepvariant/{sample}.vcf.gz \\
@@ -1152,7 +1152,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "google/deepvariant:1.4.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "deepvariant_tabix_vcf"
@@ -1203,9 +1203,9 @@ output = [
 description = "Call short variants with PEPPER-Margin-DeepVariant"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "pepper_margin_deepvariant"'
 shell = """
-## gpu = params.deepvariant_gpu ? "-g" : "" (upstream); the CPU container is
-## pinned here — set deepvariant_gpu = true only after swapping the image to
-## docker.io/kishwars/pepper_deepvariant:r0.8-gpu
+## gpu = params.deepvariant_gpu ? "-g" : "" (upstream); the conda env is
+## CPU-only (no GPU torch/onnxruntime). Keep deepvariant_gpu = false here;
+## a GPU deployment would need a separate GPU env.
 GPU=""
 [ "{config.deepvariant_gpu}" = "true" ] && GPU="-g"
 ## ext.args = "--ont_r9_guppy5_sup" (upstream modules.config)
@@ -1224,7 +1224,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "docker.io/kishwars/pepper_deepvariant:r0.8"
+conda = "envs/pepper.yaml"
 
 # ---------------------------------------------------------------------------
 # 34-39. Structural variant calling (upstream: STRUCTURAL_VARIANT_CALLING,

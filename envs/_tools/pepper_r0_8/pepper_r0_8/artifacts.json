@@ -1,0 +1,40 @@
+{
+ "version": "1.3.0",
+ "objects": [
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.3.0/DeepVariant-1.3.0/make_examples.zip?generation=1639035689168580",
+   "path": "bin/make_examples.zip",
+   "size": 7932310,
+   "md5": "PajKleESCo4o7nZMuvnyNg==",
+   "generation": "1639035689168580"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.3.0/DeepVariant-1.3.0/call_variants.zip?generation=1639035687348460",
+   "path": "bin/call_variants.zip",
+   "size": 7833874,
+   "md5": "iVene16GtTLxRxcbB/64jA==",
+   "generation": "1639035687348460"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.3.0/DeepVariant-1.3.0/postprocess_variants.zip?generation=1639035692568133",
+   "path": "bin/postprocess_variants.zip",
+   "size": 7869208,
+   "md5": "94NcCV0f8cznYxK9JmDkYA==",
+   "generation": "1639035692568133"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.3.0/DeepVariant-1.3.0/vcf_stats_report.zip?generation=1639035694499805",
+   "path": "bin/vcf_stats_report.zip",
+   "size": 7775784,
+   "md5": "y6k1O3lldpoAD07rHZS3yw==",
+   "generation": "1639035694499805"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.3.0/DeepVariant-1.3.0/runtime_by_region_vis.zip?generation=1639035692807364",
+   "path": "bin/runtime_by_region_vis.zip",
+   "size": 138702,
+   "md5": "Uq7jfMD++icuzH5mJQytqg==",
+   "generation": "1639035692807364"
+  }
+ ]
+}

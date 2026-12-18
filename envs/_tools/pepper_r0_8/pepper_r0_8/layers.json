@@ -1,0 +1,31 @@
+{
+  "repository": "kishwars/pepper_deepvariant",
+  "tag": "r0.8",
+  "note": "PEPPER V8 and custom ONT DeepVariant models are distributed only inside the upstream image; these two layer blobs are sha256-pinned and extracted by path prefix at env build time.",
+  "layers": [
+    {
+      "digest": "sha256:915cf9ab7fc6751af83617f57fff445dfaaefe8ce7960ec12fb804964106e360",
+      "size": 392780234,
+      "prefixes": [
+        "opt/pepper_models/PEPPER_VARIANT_ONT_R941_GUPPY5_SUP_V8"
+      ]
+    },
+    {
+      "digest": "sha256:1703433fb47a9896b8966e959f3ecc7d5145fa4c2dfd448ed9fa62e4f11749d7",
+      "size": 1623493576,
+      "prefixes": [
+        "opt/dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_snp",
+        "opt/dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_indel"
+      ]
+    }
+  ],
+  "expected_files": [
+    "pepper_models/PEPPER_VARIANT_ONT_R941_GUPPY5_SUP_V8.pkl",
+    "dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_snp.data-00000-of-00001",
+    "dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_snp.index",
+    "dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_snp.meta",
+    "dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_indel.data-00000-of-00001",
+    "dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_indel.index",
+    "dv_models/ont_deepvariant_vc/dv_ont_r9_guppy5_sup_vc_model_indel.meta"
+  ]
+}

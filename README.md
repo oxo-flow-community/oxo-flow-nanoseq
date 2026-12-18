@@ -73,16 +73,37 @@ cd oxo-flow-nanoseq
   84 GB RAM; most medium rules (qcat, fastqc, alignment, sorting, coverage)
   request 6 CPUs and 42 GB. Size your `-j`/thread budget and machine
   accordingly.
-- **Tools** — declared as pinned conda environment specs under `envs/`
-  (the same conda-forge/bioconda builds the upstream modules' containers
-  shipped).
-  Three branch-gated rules keep their upstream containers because no
-  installable conda environment provides the command: `deepvariant` (the
-  upstream module refuses the conda profile and its command path is
-  container-absolute), `pepper_margin_deepvariant` (custom image, no
-  bioconda package) and `medaka` (bioconda 1.4.4 requires
-  `tensorflow 2.2.*`, which is no longer published, and newer medaka
-  releases dropped the `medaka_variant` command).
+- **Tools** — all rules run from pinned conda environment specs under
+  `envs/` (conda-forge + bioconda plus pinned PyPI wheels); no container
+  runtime is required. Three branch-gated variant callers need tooling that
+  is not fully installable from bioconda/conda-forge and use their own specs:
+  - `envs/medaka.yaml` — medaka 1.4.4 from the PyPI cp38 wheel (which ships
+    the `medaka_variant` script and model data) + TensorFlow 2.2.2 from PyPI,
+    with era-matched compiled dependencies from bioconda/conda-forge
+    (`numpy=1.18.5`, `h5py=2.10.0`, `pysam=0.16.0.1`, `mappy=2.17`,
+    `parasail-python=1.3.3`, `pyspoa=0.0.9`, `samtools`/`bcftools`/`htslib`
+    1.12, `whatshap=1.1`). (bioconda's medaka=1.4.4 package is unsolvable on
+    the fleet: it needs `tensorflow 2.2.*`, which conda-forge dropped and
+    Anaconda's defaults channel is ToS-gated.)
+  - `envs/deepvariant.yaml` — DeepVariant 1.4.0 official prebuilt binaries
+    and the WGS model fetched at env-build time from Google's public GCS
+    bucket (pinned GCS generation + md5; `envs/_tools/deepvariant_1_4_0`),
+    with conda-forge TensorFlow 2.7.0 CPU, `numpy=1.19.2`, `pandas=1.2.4`,
+    `altair=4.1.0`, `jsonschema=3.2.0`, `protobuf=3.19.6`, bioconda
+    samtools/bcftools 1.15.1, and `tf-slim` pinned to tag `v1.1.0`. The
+    upstream module hard-codes WGS, and only that model is staged.
+  - `envs/pepper.yaml` — PEPPER-Margin-DeepVariant r0.8 CPU: PEPPER commit
+    `a796f0d` and Margin commit `69f6fff` (release_prep + pinned htslib/sonLib
+    submodules) built from pinned source tarballs; DeepVariant 1.3.0 official
+    binaries from GCS (pinned generation + md5); the PEPPER V8 and ONT
+    DeepVariant models (which upstream distributes only inside the image)
+    extracted from two sha256-pinned upstream image layers; TensorFlow 2.5.0
+    (PyPI, no conda-forge 2.5.0 build), `numpy=1.19.5`, PyTorch 1.11 CPU +
+    torchvision 0.12 CPU (nearest conda-forge CPU pair to the image's torch
+    1.10.0+cpu), samtools/bcftools/htslib 1.15.1 (image built 1.11). This env
+    is CPU-only (`deepvariant_gpu=true` unsupported) and its build downloads
+    ~2 GB of pinned model layers, so it must be built with outbound network
+    (login-side). The specs are conda-solver verified on linux-64.
 
 ## Usage
 
@@ -179,13 +200,13 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | GRAPHMAP2_INDEX | `graphmap2_index` | graphmap 0.6.3 | `aligner == "graphmap2"`; `-x rnaseq`/`--gtf` conditionals preserved (non-DNA protocols) |
 | GRAPHMAP2_ALIGN | `graphmap2_align` | graphmap 0.6.3 | same gate; `--extcigar`; publishes into `results/minimap2/` (see Deviations) |
 | SAMTOOLS_SORT_INDEX | `samtools_sort_index` | samtools 1.16.1 | `call_variants` — upstream runs this combined sort+index instead of the separate rules in the VC branch; `-m 512M` (see Deviations) |
-| MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 (kept on docker: its bioconda pin needs the removed `tensorflow 2.2.*`) | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
+| MEDAKA_VARIANT | `medaka_variant` | medaka 1.4.4 (conda env `envs/medaka.yaml`: PyPI cp38 wheel + TF 2.2.2; era-matched bioconda deps) | `call_variants && protocol == DNA && !skip_vc && variant_caller == "medaka"`; `-d -f -i -o -t` + `$split_mnps`/`$phase_vcf` flags (`split_mnps`, `phase_vcf` config keys) |
 | TABIX_BGZIP (as MEDAKA_BGZIP_VCF) | `medaka_bgzip_vcf` | tabix 1.11 | same gate |
 | TABIX_TABIX (as MEDAKA_TABIX_VCF) | `medaka_tabix_vcf` | tabix 1.11 | same gate |
-| DEEPVARIANT | `deepvariant` | google/deepvariant 1.4.0 | `variant_caller == "deepvariant"`; docker-only upstream; `--model_type WGS --num_shards=N` |
+| DEEPVARIANT | `deepvariant` | DeepVariant 1.4.0 (conda env `envs/deepvariant.yaml`: official prebuilt binaries + WGS model, TF 2.7.0) | `variant_caller == "deepvariant"`; upstream module is docker-only; `run_deepvariant --model_type WGS --num_shards=N` |
 | DEEPVARIANT_TABIX_VCF | `deepvariant_tabix_vcf` | tabix 1.11 | same gate |
 | DEEPVARIANT_TABIX_GVCF | `deepvariant_tabix_gvcf` | tabix 1.11 | same gate |
-| PEPPER_MARGIN_DEEPVARIANT | `pepper_margin_deepvariant` | kishwars/pepper_deepvariant r0.8 | `variant_caller == "pepper_margin_deepvariant"`; `-g` honored via `deepvariant_gpu` (CPU image pinned, see Deviations) |
+| PEPPER_MARGIN_DEEPVARIANT | `pepper_margin_deepvariant` | PEPPER r0.8 + Margin 69f6fff + DeepVariant 1.3.0 (conda env `envs/pepper.yaml`; CPU-only, built from pinned source/binaries/models) | `variant_caller == "pepper_margin_deepvariant"`; `-g` honored via `deepvariant_gpu` but the env is CPU-only (see Deviations) |
 | SNIFFLES | `sniffles` | sniffles 1.0.12 | `call_variants && protocol == DNA && !skip_sv && structural_variant_caller == "sniffles"`; `-m -v -t` |
 | BCFTOOLS_SORT (as SNIFFLES_SORT_VCF) | `sniffles_sort_vcf` | bcftools 1.16 | same gate |
 | TABIX_TABIX (as SNIFFLES_TABIX_VCF) | `sniffles_tabix_vcf` | tabix 1.11 | same gate |
@@ -240,10 +261,10 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
    the directRNA modification branch only runs when it is configured (upstream
    runs nanopolish whenever `protocol == directRNA`).
 6. **deepvariant_gpu**: the pepper rule honors the `-g` flag from
-   `deepvariant_gpu`, but the container is pinned to the CPU image
-   (`docker.io/kishwars/pepper_deepvariant:r0.8`) — upstream swaps to
-   `r0.8-gpu`. Swap the image and set `deepvariant_gpu = true` for GPU
-   calling.
+   `deepvariant_gpu`, but `envs/pepper.yaml` is CPU-only (PyTorch 1.11 CPU +
+   onnxruntime CPU, mirroring the upstream CPU image) — upstream swaps to a
+   `-gpu` image when the flag is set. Keep `deepvariant_gpu = false`; a GPU
+   deployment needs a separate GPU conda env.
 7. **`-m 512M`**: `samtools_sort` and `samtools_sort_index` cap the
    per-thread sort buffer (upstream omits `-m`); the cap prevents OOM at the
    port's fixed thread counts.

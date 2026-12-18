@@ -8,6 +8,14 @@ FIXTURE_ARGS=$(cat test/fixtures/fixture.args)
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 
+echo "==> guard: no container directives in *.oxoflow (all rules run on conda/pixi)"
+container_hits=$(grep -rnE '\b(docker|singularity)[[:space:]]*=' --include='*.oxoflow' . || true)
+if [ -n "$container_hits" ]; then
+  echo "container directives remain in workflow files:"
+  echo "$container_hits"
+  exit 1
+fi
+
 echo "==> offline assertions (defaults, fixture overrides, README, strict shells, metadata)"
 python3 test/check_port.py
 
