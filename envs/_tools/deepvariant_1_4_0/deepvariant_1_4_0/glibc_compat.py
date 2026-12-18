@@ -7,6 +7,7 @@ baseline are four standard libm functions (pow/log/log2/exp) versioned
 ``GLIBC_2.2.5`` versions. This rewrites the libm ``Verneed`` aux entry's name
 and hash to ``GLIBC_2.2.5`` so the loader resolves them from the host libm.
 """
+import os
 import struct
 
 
@@ -76,7 +77,12 @@ def patch_glibc229_libm(path):
                 break
             pos += vn_next
         if changed:
-            open(path, "wb").write(data)
+            # Extracted Bazel zip members are read-only; make the file
+            # owner-writable before rewriting it in place (symlinks to it
+            # keep pointing at the same patched target).
+            os.chmod(path, os.stat(path).st_mode | 0o200)
+            with open(path, "wb") as handle:
+                handle.write(data)
         return changed > 0
     except Exception:
         return False

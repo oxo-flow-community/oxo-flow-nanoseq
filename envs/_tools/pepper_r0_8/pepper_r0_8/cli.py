@@ -40,7 +40,7 @@ def _extract_zip(zip_path, dest):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with zf.open(info) as src, open(target, "wb") as out:
                     shutil.copyfileobj(src, out)
-                os.chmod(target, (mode & 0o777) or 0o644)
+                os.chmod(target, ((mode & 0o777) | 0o200) or 0o644)
 
 
 def _run_zipapp(name):

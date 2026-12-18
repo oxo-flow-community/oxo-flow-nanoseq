@@ -15,7 +15,7 @@
 # GLIBC_2.29 libm symbols pow/log/log2/exp; the launcher rewrites that verneed
 # to GLIBC_2.2.5, which is ABI-identical and present on the glibc 2.28 bench
 # host (see envs/_tools/deepvariant_1_4_0/.../glibc_compat.py).
-# helper-bundle-sha256: 96d6fab5abb5b627d19876bb6b62e405d3ddb8c115bc19d919492444184afcbf
+# helper-bundle-sha256: c5f26bc719006937b66772094c457843d27e37bd7b2ae230401829663db423e7
 name: deepvariant
 channels:
   - conda-forge

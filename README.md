@@ -103,7 +103,10 @@ cd oxo-flow-nanoseq
     never used). The 1.4.0 `_message.so` needs only four libm symbols
     versioned `GLIBC_2.29`; `cli.py` rewrites that verneed to the
     ABI-identical `GLIBC_2.2.5`, so the binaries load on the glibc 2.28 bench
-    host. The upstream module hard-codes WGS, and only that model is staged.
+    host. The installer accepts an optional `OXO_DV_ARTIFACT_CACHE` directory
+    (`<dir>/<version>/<artifact path>`, verified by size + md5) as a
+    build-time cache for slow/flaky egress; it is not required. The upstream
+    module hard-codes WGS, and only that model is staged.
   - `envs/pepper.yaml` — PEPPER-Margin-DeepVariant r0.8 CPU: PEPPER commit
     `a796f0d` and Margin commit `69f6fff` (release_prep + pinned htslib/sonLib
     submodules) built from pinned source tarballs; DeepVariant 1.3.0 official
@@ -112,8 +115,9 @@ cd oxo-flow-nanoseq
     extracted from two sha256-pinned upstream image layers (~2 GB, build-time
     login-side network required); conda-forge TensorFlow 2.7.0 CPU (2.5.0 has
     no conda-forge build and conflicts with PEPPER's h5py 2.10 / numpy 1.19
-    stack in one pip resolve; DV 1.3.0 is exercised under TF 2.7.0 in the env
-    smoke test), `numpy=1.19.5`, `h5py=2.10.0`, PyTorch 1.10.0 CPU +
+    stack in one pip resolve; the DV 1.3.0 `make_examples.zip` zipapp renders
+    `--help` under the DV 1.4 env's TF 2.7/glibc-2.28 in the smoke test),
+    `numpy=1.19.5`, `h5py=2.10.0`, PyTorch 1.10.0 CPU +
     torchvision 0.11.2 CPU (matching the image's torch 1.10.0), onnxruntime
     1.10.0, onnx 1.10.0, `PyYAML==5.4.1` (PEPPER calls `yaml.load` without a
     Loader), `hyperopt==0.2.7`, `pysam=0.19.1`, samtools/bcftools 1.15.1 +
@@ -342,6 +346,27 @@ fixture overrides, README consistency, strict pipeline shells, metadata
 inventory), then `validate` + `lint` + `dry-run` plan checks with both the
 default config and `test/fixtures/fixture.args`, plus expanded-command
 checks — the same gate CI runs on every push.
+
+Environment smoke tests were run on the csu-bioinfo bench host (glibc 2.28,
+2026-12-18):
+
+- `envs/medaka.yaml` materialized: `medaka 1.4.4`, TensorFlow 2.2.2,
+  `numpy 1.18.5`, `h5py 2.10.0`, `pysam 0.16.0.1`; `medaka --version`,
+  `whatshap --version`, `medaka tools list_models`, and `medaka_variant -h`
+  (with the env `bin` on PATH) succeed, and the Python imports load cleanly.
+- `envs/deepvariant.yaml` materialized from the pinned GCS objects (via the
+  build-time `OXO_DV_ARTIFACT_CACHE` on the slow-egress host): imports
+  (TF 2.7.0, `numpy 1.19.2`, `pandas 1.2.4`, `altair 4.1.0`, `scipy 1.8.0`,
+  `pysam 0.16.0.1`) load, and `run_deepvariant --help` plus all five zipapp
+  entrypoints (`make_examples`, `call_variants`, `postprocess_variants`,
+  `vcf_stats_report`, `runtime_by_region_vis`) render full usage with no
+  import or GLIBC error after the launcher's GLIBC_2.29 -> 2.2.5 verneed
+  rewrite (absl exits 1 after `--help` usage).
+- The PEPPER DeepVariant 1.3.0 `make_examples.zip` also renders `--help`
+  under the DV 1.4 env's TF 2.7 / glibc 2.28 after the same launcher rewrite.
+- `envs/pepper.yaml` conda-solves with EXIT=0, but was not materialized on
+  csu-bioinfo: Docker Hub is unreachable from the host (see the PEPPER build
+  constraint above), so its full build remains unverified on this host.
 
 Bench profile coverage: the live bench runs the default `protocol = DNA`
 path with its host profile args (`--arg barcode_kit=RBK001
