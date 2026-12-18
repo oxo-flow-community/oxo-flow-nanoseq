@@ -78,32 +78,62 @@ cd oxo-flow-nanoseq
   runtime is required. Three branch-gated variant callers need tooling that
   is not fully installable from bioconda/conda-forge and use their own specs:
   - `envs/medaka.yaml` — medaka 1.4.4 from the PyPI cp38 wheel (which ships
-    the `medaka_variant` script and model data) + TensorFlow 2.2.2 from PyPI,
+    the `medaka_variant` script and model data) + TensorFlow 2.2.2 from PyPI
+    with its pinned 2.2-era Python stack (`tensorflow-estimator==2.2.0`,
+    `tensorboard==2.2.2`, `protobuf==3.20.3`, `grpcio==1.48.2`,
+    `keras-preprocessing==1.1.2`, `gast==0.3.3`, `opt-einsum==3.3.0`, ...),
     with era-matched compiled dependencies from bioconda/conda-forge
     (`numpy=1.18.5`, `h5py=2.10.0`, `pysam=0.16.0.1`, `mappy=2.17`,
     `parasail-python=1.3.3`, `pyspoa=0.0.9`, `samtools`/`bcftools`/`htslib`
-    1.12, `whatshap=1.1`). (bioconda's medaka=1.4.4 package is unsolvable on
+    1.12, `whatshap=1.1`, `cffi=1.17.0`, `intervaltree=3.1.0`,
+    `requests=2.32.3`). (bioconda's medaka=1.4.4 package is unsolvable on
     the fleet: it needs `tensorflow 2.2.*`, which conda-forge dropped and
     Anaconda's defaults channel is ToS-gated.)
   - `envs/deepvariant.yaml` — DeepVariant 1.4.0 official prebuilt binaries
     and the WGS model fetched at env-build time from Google's public GCS
-    bucket (pinned GCS generation + md5; `envs/_tools/deepvariant_1_4_0`),
-    with conda-forge TensorFlow 2.7.0 CPU, `numpy=1.19.2`, `pandas=1.2.4`,
-    `altair=4.1.0`, `jsonschema=3.2.0`, `protobuf=3.19.6`, bioconda
-    samtools/bcftools 1.15.1, and `tf-slim` pinned to tag `v1.1.0`. The
-    upstream module hard-codes WGS, and only that model is staged.
+    bucket (pinned GCS generation + md5; ~415 MB; helper bundle
+    `envs/_tools/deepvariant_1_4_0`), with conda-forge TensorFlow 2.7.0 CPU,
+    `numpy=1.19.2`, `pandas=1.2.4`, `altair=4.1.0`, `jsonschema=3.2.0`,
+    `protobuf=3.19.6`, `scipy=1.8.0`, `pysam=0.16.0.1`, bioconda
+    samtools/bcftools 1.15.1, `unzip=6.0`, `parallel`, and the upstream
+    Python runtime pins (`intervaltree==3.0.2`, `contextlib2==21.6.0`,
+    `psutil==5.9.8`, `altair==4.1.0`, `Pillow==9.5.0`, `ipython==8.12.2`,
+    `tf-slim` at tag `v1.1.0`, ...). The launcher extracts each zipapp itself
+    and runs it with `sys.executable` (the Bazel stub's `/usr/bin/python3` is
+    never used). The 1.4.0 `_message.so` needs only four libm symbols
+    versioned `GLIBC_2.29`; `cli.py` rewrites that verneed to the
+    ABI-identical `GLIBC_2.2.5`, so the binaries load on the glibc 2.28 bench
+    host. The upstream module hard-codes WGS, and only that model is staged.
   - `envs/pepper.yaml` — PEPPER-Margin-DeepVariant r0.8 CPU: PEPPER commit
     `a796f0d` and Margin commit `69f6fff` (release_prep + pinned htslib/sonLib
     submodules) built from pinned source tarballs; DeepVariant 1.3.0 official
     binaries from GCS (pinned generation + md5); the PEPPER V8 and ONT
     DeepVariant models (which upstream distributes only inside the image)
-    extracted from two sha256-pinned upstream image layers; TensorFlow 2.5.0
-    (PyPI, no conda-forge 2.5.0 build), `numpy=1.19.5`, PyTorch 1.11 CPU +
-    torchvision 0.12 CPU (nearest conda-forge CPU pair to the image's torch
-    1.10.0+cpu), samtools/bcftools/htslib 1.15.1 (image built 1.11). This env
-    is CPU-only (`deepvariant_gpu=true` unsupported) and its build downloads
-    ~2 GB of pinned model layers, so it must be built with outbound network
-    (login-side). The specs are conda-solver verified on linux-64.
+    extracted from two sha256-pinned upstream image layers (~2 GB, build-time
+    login-side network required); conda-forge TensorFlow 2.7.0 CPU (2.5.0 has
+    no conda-forge build and conflicts with PEPPER's h5py 2.10 / numpy 1.19
+    stack in one pip resolve; DV 1.3.0 is exercised under TF 2.7.0 in the env
+    smoke test), `numpy=1.19.5`, `h5py=2.10.0`, PyTorch 1.10.0 CPU +
+    torchvision 0.11.2 CPU (matching the image's torch 1.10.0), onnxruntime
+    1.10.0, onnx 1.10.0, `PyYAML==5.4.1` (PEPPER calls `yaml.load` without a
+    Loader), `hyperopt==0.2.7`, `pysam=0.19.1`, samtools/bcftools 1.15.1 +
+    htslib 1.17 (image built 1.11). `torchnet` is omitted: PEPPER imports it only
+    in training/test scripts, never in `call_variant`. The DeepVariant 1.3.0
+    `_message.so` gets the same GLIBC_2.29 -> 2.2.5 verneed rewrite as 1.4.0.
+    This env is CPU-only (`deepvariant_gpu=true` unsupported).
+  Both `envs/deepvariant.yaml` and `envs/pepper.yaml` embed a
+  `# helper-bundle-sha256` over their `_tools` installer tree (checked
+  offline by `test/check_port.py`), so any helper fix changes the spec bytes
+  and therefore the bench env name/marker (bench env-prebuild hashes only the
+  spec file). The specs are conda-solver verified on linux-64.
+  **Known PEPPER build constraint:** `envs/pepper.yaml` fetches its two
+  sha256-pinned model layers from Docker Hub; on the csu-bioinfo bench host
+  `auth.docker.io`/`registry-1.docker.io` are unreachable (DNS resolves them
+  to 31.13.87.33 and connections time out), and the layers total ~2 GB, so
+  that env was not materialized on the host in this pass. Its conda solve is
+  verified; the medaka and DeepVariant 1.4 envs were built and smoke-tested
+  on the host (see Test). Build PEPPER on a host with Docker Hub access
+  (login-side; the compute node is offline).
 
 ## Usage
 
@@ -261,10 +291,10 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
    the directRNA modification branch only runs when it is configured (upstream
    runs nanopolish whenever `protocol == directRNA`).
 6. **deepvariant_gpu**: the pepper rule honors the `-g` flag from
-   `deepvariant_gpu`, but `envs/pepper.yaml` is CPU-only (PyTorch 1.11 CPU +
-   onnxruntime CPU, mirroring the upstream CPU image) — upstream swaps to a
-   `-gpu` image when the flag is set. Keep `deepvariant_gpu = false`; a GPU
-   deployment needs a separate GPU conda env.
+   `deepvariant_gpu`, but `envs/pepper.yaml` is CPU-only (PyTorch 1.10.0 CPU +
+   torchvision 0.11.2 CPU + onnxruntime CPU, mirroring the upstream CPU
+   image) — upstream swaps to a `-gpu` image when the flag is set. Keep
+   `deepvariant_gpu = false`; a GPU deployment needs a separate GPU conda env.
 7. **`-m 512M`**: `samtools_sort` and `samtools_sort_index` cap the
    per-thread sort buffer (upstream omits `-m`); the cap prevents OOM at the
    port's fixed thread counts.

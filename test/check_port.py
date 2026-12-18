@@ -5,6 +5,7 @@ Runs without oxo-flow or containers (stdlib only; works on Python 3.6+):
 keeps the upstream-faithful config defaults, fixture overrides, README
 coherence, strict pipeline shells and metadata rule inventory in sync.
 """
+import hashlib
 import json
 import os
 import re
@@ -168,6 +169,93 @@ def main():
     check(scope == names,
           "metadata scope differs from workflow rules: missing=%r extra=%r"
           % (sorted(names - scope), sorted(scope - names)))
+
+    # 7. Env specs must embed the content hash of their _tools bundle so any
+    # helper change (cli/setup/artifacts) changes the spec bytes and therefore
+    # the bench env name/marker (env-prebuild hashes only the env spec file).
+    def bundle_sha256(root):
+        digest = hashlib.sha256()
+        files = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+            for name in sorted(filenames):
+                if name.endswith(".pyc"):
+                    continue
+                files.append(os.path.join(dirpath, name))
+        for path in sorted(files):
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            data = open(path, "rb").read()
+            digest.update(rel.encode("utf-8") + b"\0")
+            digest.update(len(data).to_bytes(8, "big"))
+            digest.update(data)
+        return digest.hexdigest()
+
+    for spec_rel, bundle_rel in (
+        ("envs/deepvariant.yaml", "envs/_tools/deepvariant_1_4_0"),
+        ("envs/pepper.yaml", "envs/_tools/pepper_r0_8"),
+    ):
+        spec_text = read(os.path.join(ROOT, spec_rel))
+        m = re.search(r"(?m)^# helper-bundle-sha256:\s*([0-9a-f]{64})\s*$", spec_text)
+        check(m is not None,
+              "%s must embed '# helper-bundle-sha256: <sha256>' for %s" % (spec_rel, bundle_rel))
+        if m:
+            actual = bundle_sha256(os.path.join(ROOT, bundle_rel))
+            check(m.group(1) == actual,
+                  "%s helper-bundle-sha256 is stale (spec %s != bundle %s); update it after changing %s"
+                  % (spec_rel, m.group(1), actual, bundle_rel))
+
+    # 8. Env pins, zipapp launcher interpreter/glibc handling, build hygiene and
+    # container-path removal (regression guards for the container-to-conda port).
+    specs = {
+        "envs/medaka.yaml": (
+            "tensorflow==2.2.2", "progressbar33==2.4", "edlib==1.3.9.post1",
+            "cffi=1.17.0", "intervaltree=3.1.0", "requests=2.32.3",
+            "setuptools==70.3.0",
+        ),
+        "envs/deepvariant.yaml": (
+            "tensorflow=2.7.0", "unzip=6.0", "oauth2client==4.1.3",
+            "intervaltree==3.0.2", "contextlib2==21.6.0", "psutil==5.9.8",
+            "Pillow==9.5.0", "ipython=8.12.2", "tf-slim",
+            "google-api-python-client==2.187.0", "setuptools==70.3.0",
+        ),
+        "envs/pepper.yaml": (
+            "pytorch=1.10.0", "torchvision=0.11.2", "unzip=6.0",
+            "tensorflow=2.7.0", "PyYAML==5.4.1", "onnx==1.10.0",
+            "onnxruntime=1.10.0", "pysam=0.19.1", "setuptools==70.3.0",
+        ),
+    }
+    for spec_rel, needles in specs.items():
+        text = read(os.path.join(ROOT, spec_rel))
+        for needle in needles:
+            check(needle in text, "%s missing required pin %r" % (spec_rel, needle))
+    for cli_rel in (
+        "envs/_tools/deepvariant_1_4_0/deepvariant_1_4_0/cli.py",
+        "envs/_tools/pepper_r0_8/pepper_r0_8/cli.py",
+    ):
+        cli = read(os.path.join(ROOT, cli_rel))
+        check("sys.executable" in cli and "/usr/bin/python3" not in cli,
+              "%s must run zipapps with sys.executable, not /usr/bin/python3" % cli_rel)
+        check("_extract_zip" in cli and "patch_glibc229_libm" in cli,
+              "%s must extract zipapps and patch the GLIBC_2.29 libm verneed" % cli_rel)
+        check("(?:main_)?rel_path" in cli,
+              "%s must parse both main_rel_path and rel_path zipapp stub forms" % cli_rel)
+    for setup_rel in (
+        "envs/_tools/deepvariant_1_4_0/setup.py",
+        "envs/_tools/pepper_r0_8/setup.py",
+    ):
+        check("_BUILD_ROOT" in read(os.path.join(ROOT, setup_rel)),
+              "%s must keep build artifacts out of the repo tree" % setup_rel)
+    for pyproject_rel in (
+        "envs/_tools/deepvariant_1_4_0/pyproject.toml",
+        "envs/_tools/pepper_r0_8/pyproject.toml",
+    ):
+        pp = read(os.path.join(ROOT, pyproject_rel))
+        for needle in ("setuptools==70.3.0", "wheel==0.44.0", "setuptools.build_meta"):
+            check(needle in pp,
+                  "%s must pin build backend %r" % (pyproject_rel, needle))
+    wf_text = read(WF)
+    check("/opt/" not in wf_text and "/usr/local/" not in wf_text,
+          "main.oxoflow still contains an absolute container path")
 
     if errors:
         print("offline checks FAILED:")

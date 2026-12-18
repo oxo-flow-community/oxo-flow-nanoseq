@@ -8,19 +8,46 @@ fetches the official release artifacts from Google's public GCS bucket at
 environment-build time; every URL is pinned to an immutable GCS generation
 and verified by size + md5 (see deepvariant_1_4_0/artifacts.json).
 """
+import atexit
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import urllib.request
 
 from setuptools import setup
 from setuptools.command.build_py import build_py
 
+try:
+    from setuptools.command.build import build
+except ImportError:  # older setuptools
+    from distutils.command.build import build
+from setuptools.command.egg_info import egg_info
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = "deepvariant_1_4_0"
+
+# Keep all build intermediates (including downloaded artifacts) out of the
+# repository checkout.
+_BUILD_ROOT = tempfile.mkdtemp(prefix="oxo-deepvariant-1.4.0-build-")
+atexit.register(shutil.rmtree, _BUILD_ROOT, True)
+
+
+class _TempEggInfo(egg_info):
+    def initialize_options(self):
+        super().initialize_options()
+        self.egg_base = _BUILD_ROOT
+
+
+class _TempBuild(build):
+    def initialize_options(self):
+        super().initialize_options()
+        self.build_base = os.path.join(_BUILD_ROOT, "build")
 
 
 def _verify(dest, obj):
@@ -58,6 +85,26 @@ def _download(obj, dest):
     os.replace(tmp, dest)
 
 
+def _fetch_obj(version, obj, dest):
+    last = None
+    for attempt in range(1, 4):
+        try:
+            sys.stderr.write(
+                "deepvariant %s: fetching %s (%d bytes)\n"
+                % (version, obj["path"], obj["size"])
+            )
+            sys.stderr.flush()
+            _download(obj, dest)
+            return
+        except Exception as exc:  # retry flaky campus egress
+            last = exc
+            if attempt == 3:
+                raise
+            time.sleep(2 * attempt)
+    if last is not None and not _verify(dest, obj):
+        raise last
+
+
 class BuildPyWithArtifacts(build_py):
     def run(self):
         super().run()
@@ -65,29 +112,17 @@ class BuildPyWithArtifacts(build_py):
         manifest = json.load(
             open(os.path.join(HERE, PKG, "artifacts.json"), encoding="utf-8")
         )
+        pending = []
         for obj in manifest["objects"]:
             dest = os.path.join(data_root, obj["path"])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            if _verify(dest, obj):
-                continue
-            last = None
-            for attempt in range(1, 4):
-                try:
-                    sys.stderr.write(
-                        "deepvariant %s: fetching %s (%d bytes)\n"
-                        % (manifest["version"], obj["path"], obj["size"])
-                    )
-                    sys.stderr.flush()
-                    _download(obj, dest)
-                    break
-                except Exception as exc:
-                    last = exc
-                    if attempt == 3:
-                        raise
-                    time.sleep(2 * attempt)
-            if last is not None and not _verify(dest, obj):
-                raise last
-
+            if not _verify(dest, obj):
+                pending.append((obj, dest))
+        if pending:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(_fetch_obj, manifest["version"], obj, dest) for obj, dest in pending]
+                for fut in as_completed(futures):
+                    fut.result()
 
 setup(
     name="oxo-deepvariant-1-4-0",
@@ -97,7 +132,7 @@ setup(
     packages=[PKG],
     python_requires=">=3.8,<3.9",
     zip_safe=False,
-    cmdclass={"build_py": BuildPyWithArtifacts},
+    cmdclass={"build": _TempBuild, "build_py": BuildPyWithArtifacts, "egg_info": _TempEggInfo},
     entry_points={
         "console_scripts": [
             "run_deepvariant = %s.cli:run_deepvariant_main" % PKG,

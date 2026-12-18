@@ -15,6 +15,7 @@ packages on the fleet:
 Everything is staged at environment-build time; the compute node never needs
 outbound access. Licenses are in LICENSES/.
 """
+import atexit
 import base64
 import glob
 import hashlib
@@ -31,8 +32,30 @@ import urllib.request
 from setuptools import setup
 from setuptools.command.build_py import build_py
 
+try:
+    from setuptools.command.build import build
+except ImportError:  # older setuptools
+    from distutils.command.build import build
+from setuptools.command.egg_info import egg_info
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = "pepper_r0_8"
+
+# Keep all build intermediates out of the repository checkout.
+_BUILD_ROOT = tempfile.mkdtemp(prefix="oxo-pepper-r0.8-build-")
+atexit.register(shutil.rmtree, _BUILD_ROOT, True)
+
+
+class _TempEggInfo(egg_info):
+    def initialize_options(self):
+        super().initialize_options()
+        self.egg_base = _BUILD_ROOT
+
+
+class _TempBuild(build):
+    def initialize_options(self):
+        super().initialize_options()
+        self.build_base = os.path.join(_BUILD_ROOT, "build")
 
 PEPPER_COMMIT = "a796f0db89476b8435e35b1cd1f5011531536a4d"
 MARGIN_COMMIT = "69f6fff4bfbbeb441137a06fe9a0fd31543c1d83"
@@ -309,7 +332,7 @@ setup(
     packages=[PKG],
     python_requires=">=3.8,<3.9",
     zip_safe=False,
-    cmdclass={"build_py": BuildPyWithArtifacts},
+    cmdclass={"build": _TempBuild, "build_py": BuildPyWithArtifacts, "egg_info": _TempEggInfo},
     entry_points={
         "console_scripts": [
             "run_pepper_margin_deepvariant = %s.cli:run_pepper_margin_deepvariant_main" % PKG,

@@ -4,32 +4,71 @@
 # runtime is Python 3.8 + TensorFlow 2.7.0 (google/deepvariant v1.4.0
 # settings.sh/run-prereq.sh); conda-forge supplies TF 2.7.0 CPU with matching
 # protobuf 3.19.6 (the release script's pip protobuf 3.13 conflicts with the
-# conda TF libprotobuf 3.19). bioconda deepvariant=1.4.0 is unsolvable on the
+# conda TF libprotobuf 3.19). The remaining Python packages follow the
+# upstream run-prereq pins. bioconda deepvariant=1.4.0 is unsolvable on the
 # fleet (requires tensorflow-estimator 2.0.* from Anaconda's ToS-gated default
 # channel) and still ships no run_deepvariant CLI, so the local installer
 # fetches the official prebuilt binaries and WGS model from Google's public
 # GCS bucket (pinned GCS generation + md5).
+#
+# The 1.4.0 release zipapps' single combined `_message.so` needs only the
+# GLIBC_2.29 libm symbols pow/log/log2/exp; the launcher rewrites that verneed
+# to GLIBC_2.2.5, which is ABI-identical and present on the glibc 2.28 bench
+# host (see envs/_tools/deepvariant_1_4_0/.../glibc_compat.py).
+# helper-bundle-sha256: 96d6fab5abb5b627d19876bb6b62e405d3ddb8c115bc19d919492444184afcbf
 name: deepvariant
 channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python=3.8
-  - tensorflow=2.7.0=cpu_py38*
-  - numpy=1.19.2
-  - pandas=1.2.4
-  - altair=4.1.0
-  - jsonschema=3.2.0
-  - protobuf=3.19.6
-  - scipy
-  - pysam
-  - pillow
-  - ipython
-  - parallel
-  - samtools=1.15.1
-  - bcftools=1.15.1
-  - pip
+  - python=3.8.15=h257c98d_0_cpython
+  - tensorflow=2.7.0=cpu_py38h66f0ec1_0
+  - tensorflow-base=2.7.0=cpu_py38h48ebf30_0
+  - tensorflow-estimator=2.7.0=cpu_py38h7d34d82_0
+  - numpy=1.19.2=py38hf89b668_1
+  - pandas=1.2.4=py38h1abd341_0
+  - altair=4.1.0=py_1
+  - jsonschema=3.2.0=pyhd8ed1ab_3
+  - protobuf=3.19.6=py38h8dc9893_0
+  - scipy=1.8.0=py38h56a6a73_1
+  - pysam=0.16.0.1=py38hf7546f9_3
+  - ipython=8.12.2=pyh41d4057_0
+  - parallel=20260922=hd8ed1ab_0
+  - samtools=1.15.1=h6899075_1
+  - bcftools=1.15.1=hfe4b78e_1
+  - unzip=6.0=hb03c661_4
+  - pip=24.3.1
   - pip:
+      # Repo-local installer (relative to this spec's directory, which is the
+      # working directory conda uses for pip): fetches the pinned official
+      # DeepVariant 1.4.0 prebuilt binaries + WGS model and installs the
+      # run_deepvariant/make_examples/... entry points on PATH.
       - ./_tools/deepvariant_1_4_0
       # Pinned tag required by the v1.4.0 release prerequisites.
       - tf-slim @ git+https://github.com/google-research/tf-slim.git@v1.1.0
+      - contextlib2==21.6.0
+      - sortedcontainers==2.1.0
+      - intervaltree==3.0.2
+      - mock==5.1.0
+      - psutil==5.9.8
+      - pyasn1==0.4.8
+      - requests==2.32.3
+      - oauth2client==4.1.3
+      - crcmod==1.7
+      - six==1.16.0
+      - joblib==1.4.2
+      - google-api-python-client==2.187.0
+      - google-api-core==2.15.0
+      - googleapis-common-protos==1.62.0
+      - google-auth==2.47.0
+      - google-auth-httplib2==0.3.0
+      - httplib2==0.31.0
+      - uritemplate==4.1.1
+      - pyasn1-modules==0.3.0
+      - rsa==4.9.1
+      - cachetools==4.2.4
+      - Pillow==9.5.0
+      - typing-extensions==4.12.2
+      - packaging==25.0
+      - pyparsing==3.1.4
+      - setuptools==70.3.0
