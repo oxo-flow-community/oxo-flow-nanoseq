@@ -15,9 +15,10 @@
 # config.guess/config.sub/install-sh/missing/compile/depcomp, staged into both
 # htslib trees before autoconf 2.71-generated configure runs, and the pinned
 # htslib configure.ac host-alias block is patched to the upstream 1.17 form
-# (basic_host) so autoconf 2.71's canonical-host check succeeds. It installs
-# run_deepvariant, pepper_variant, margin and run_pepper_margin_deepvariant on
-# PATH.
+# (basic_host) so autoconf 2.71's canonical-host check succeeds. Both htslib
+# configure invocations add --without-libdeflate so the static libhts.a links
+# only zlib as Margin/PEPPER CMake expect. It installs run_deepvariant,
+# pepper_variant, margin and run_pepper_margin_deepvariant on PATH.
 #
 # Only the ONT R9.4.1 Guppy5 sup models are staged (the upstream image layers
 # only contain those); --ont_r10_q20 and --hifi fail clearly.
@@ -25,7 +26,8 @@
 # archives), Google storage.googleapis.com, Docker Hub
 # (auth.docker.io/registry-1.docker.io for the two model layers), plus
 # conda-forge/bioconda and PyPI. Set OXO_PEPPER_ARTIFACT_CACHE to reuse
-# verified downloads (keyed by sha256). The `wget` pin is a pure-Python sdist
+# verified source archives and model layers (keyed by sha256), plus DeepVariant
+# zipapps (keyed by dv-<md5hex>). The `wget` pin is a pure-Python sdist
 # built by pip's build isolation at env-creation time.
 #
 # The image's PEPPER commit pins Python 3.8, h5py 2.10.0, torch 1.10.0,
@@ -54,7 +56,7 @@
 # The DeepVariant 1.3.0 `_message.so` needs GLIBC_2.29 libm symbols; the
 # launcher rewrites that verneed to GLIBC_2.2.5 (ABI-identical, present on
 # the glibc 2.28 bench host; see envs/_tools/pepper_r0_8/.../glibc_compat.py).
-# helper-bundle-sha256: 2713fe29a58583feda0820c02681edbe023cb7e8963b42817a007010335cafed
+# helper-bundle-sha256: e979a7251f86a43662472d65321cc42dbf351e6fb8dfa5e3988df9f75d57015b
 name: pepper
 channels:
   - conda-forge

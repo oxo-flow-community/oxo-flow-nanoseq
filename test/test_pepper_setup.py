@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline tests for the PEPPER installer's pinning/cache/extraction helpers."""
+import base64
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import sys
 import tarfile
@@ -89,6 +91,8 @@ def main():
         with open(os.path.join(mod_dir, "htslib.cmake"), "w") as fh:
             fh.write("ExternalProject_Add(htslib\n"
                      "        URL https://github.com/samtools/htslib/releases/download/1.9/htslib-1.9.tar.bz2\n"
+                     "        CONFIGURE_COMMAND autoconf && ./configure --prefix=${CMAKE_BINARY_DIR}/htslib "
+                     "--disable-lzma --disable-s3 --disable-plugins --disable-bz2 --disable-libcurl\n"
                      "        PREFIX x)\n")
         with open(os.path.join(mod_dir, "pybind11.cmake"), "w") as fh:
             fh.write('set(PYBIND11_URL "https://github.com/pybind/pybind11/archive/v${PYBIND11_VERSION}.tar.gz")\n'
@@ -104,10 +108,24 @@ def main():
         assert 'SOURCE_DIR "%s"' % staged in hts_text, hts_text
         assert 'DOWNLOAD_COMMAND ""' in hts_text, hts_text
         assert "https://github.com/samtools/htslib" not in hts_text, hts_text
+        assert "--without-libdeflate" in hts_text, hts_text
         assert "EXPECTED_HASH SHA256=${PYBIND11_SHA256}" in pyb_text, pyb_text
         assert "https://github.com/pybind/pybind11" not in pyb_text, pyb_text
         assert ("add_subdirectory(${PYBIND11_EXTRACTED_PATH} "
                 "${CMAKE_BINARY_DIR}/pybind11-build)") in pyb_text, pyb_text
+
+        # 1a. Margin's CMake configure disables optional libdeflate so libhts.a
+        #     only requires zlib (matching the upstream container build).
+        margin_src = os.path.join(tmp, "margin-src")
+        os.makedirs(margin_src)
+        with open(os.path.join(margin_src, "CMakeLists.txt"), "w") as fh:
+            fh.write("add_custom_command(\n"
+                     "        COMMAND ./configure --disable-lzma --disable-s3 "
+                     "--disable-plugins --disable-bz2 --disable-libcurl\n"
+                     ")\n")
+        mod._patch_margin_cmake(margin_src)
+        margin_text = open(os.path.join(margin_src, "CMakeLists.txt")).read()
+        assert "--without-libdeflate" in margin_text, margin_text
 
         # 1b. htslib aux staging fails closed and applies the autoconf 2.71
         #     canonical-host fix before CMake runs.
@@ -201,6 +219,28 @@ def main():
         bz2_dest = os.path.join(tmp, "tree-bz2")
         mod._extract_archive(bz2_path, bz2_dest, "demo.tar.bz2")
         assert open(os.path.join(bz2_dest, "README"), "rb").read() == b"bz2"
+
+        # 2b. Pinned DeepVariant zipapp cache hits avoid a network download.
+        dv_bytes = b"fake-zipapp"
+        dv_md5 = base64.b64encode(hashlib.md5(dv_bytes).digest()).decode()
+        dv_cache = os.path.join(tmp, "dv-cache")
+        os.makedirs(dv_cache)
+        with open(os.path.join(dv_cache, mod._dv_cache_name(dv_md5)), "wb") as fh:
+            fh.write(dv_bytes)
+        dv_here = os.path.join(tmp, "dv-site")
+        os.makedirs(os.path.join(dv_here, mod.PKG))
+        with open(os.path.join(dv_here, mod.PKG, "artifacts.json"), "w") as fh:
+            json.dump({"objects": [{"url": "https://invalid.example/unused.zip",
+                                    "path": "bin/demo.zip",
+                                    "size": len(dv_bytes),
+                                    "md5": dv_md5}]}, fh)
+        old_here = mod.HERE
+        mod.HERE = dv_here
+        try:
+            mod._fetch_dv_binaries(os.path.join(tmp, "dv-data"), cache_root=dv_cache)
+        finally:
+            mod.HERE = old_here
+        assert open(os.path.join(tmp, "dv-data", "dv", "bin", "demo.zip"), "rb").read() == dv_bytes
 
         # 3. Layer extraction uses cache without requesting a registry token and
         #    rejects unsafe member paths.

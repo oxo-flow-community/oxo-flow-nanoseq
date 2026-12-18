@@ -287,6 +287,7 @@ def main():
                  "HTSLIB_TREE", "SONLIB_TREE", "OXO_PEPPER_ARTIFACT_CACHE",
                  "EXPECTED_HASH SHA256", "SOURCE_DIR", "DOWNLOAD_COMMAND",
                  "HTSLIB_AUX_FILES", "basic_host=${host_alias:-unknown",
+                 "--without-libdeflate", "_patch_margin_cmake", "_dv_cache_name",
                  "posixpath.normpath"):
         check(need in pep_setup, "PEPPER setup.py missing %r" % need)
     for forbidden in ("/tmp/oxo-pepper-layer", "lstrip(\"./\")", "dest + \".part\""):

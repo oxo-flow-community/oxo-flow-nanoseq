@@ -17,12 +17,15 @@ outbound access. Every fetched source archive is pinned by exact size + SHA-256
 and the CMake modules are patched to use the verified local copies; the pinned
 automake package supplies the autotools auxiliary scripts staged into both
 htslib trees (and htslib's configure.ac gets the upstream 1.17 host-alias fix)
-so autoconf 2.71-generated configure scripts run cleanly; Docker model layers
+so autoconf 2.71-generated configure scripts run cleanly; htslib configure
+flags disable optional system libdeflate so the static libhts.a links only
+against zlib (matching the upstream container build); Docker model layers
 are pinned by digest + size; GCS DeepVariant zipapps are pinned by
 generation + md5 + size. Build-time login-side egress is therefore required to
 GitHub (codeload/release assets), Google storage.googleapis.com, and
 auth.docker.io/registry-1.docker.io, in addition to conda/PyPI. Set
-OXO_PEPPER_ARTIFACT_CACHE=<dir> to reuse verified downloads keyed by sha256.
+OXO_PEPPER_ARTIFACT_CACHE=<dir> to reuse verified source archives, DeepVariant
+zipapps and model layers (keyed by sha256, or dv-<md5hex> for the zipapps).
 Download/configure/compile timeouts default to 300/600/1800 s and can be
 overridden by OXO_PEPPER_DOWNLOAD_TIMEOUT, OXO_PEPPER_CONFIGURE_TIMEOUT, and
 OXO_PEPPER_BUILD_TIMEOUT. Licenses are in LICENSES/.
@@ -440,15 +443,35 @@ def _fetch_tree(artifact, dest, work, cache_root=None):
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def _fetch_dv_binaries(data_root):
+def _dv_cache_name(md5_b64):
+    return "dv-" + base64.b64decode(md5_b64).hex()
+
+
+def _fetch_dv_binaries(data_root, cache_root=None):
     manifest = json.load(open(os.path.join(HERE, PKG, "artifacts.json"), encoding="utf-8"))
     for obj in manifest["objects"]:
         dest = os.path.join(data_root, "dv", obj["path"])
+        cached = _cache_path(cache_root, _dv_cache_name(obj["md5"]))
+        if cached and _verify(cached, size=obj["size"], md5=obj["md5"]):
+            sys.stderr.write("PEPPER env build: using cached DeepVariant 1.3.0 %s\n" % obj["path"])
+            sys.stderr.flush()
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            _atomic_copy(cached, dest)
+            if not _verify(dest, size=obj["size"], md5=obj["md5"]):
+                raise RuntimeError("DeepVariant 1.3.0 cache copy failed verification: %s" % obj["path"])
+            continue
         sys.stderr.write("PEPPER env build: fetching DeepVariant 1.3.0 %s\n" % obj["path"])
         sys.stderr.flush()
         _download(obj["url"], dest, size=obj["size"], md5=obj["md5"], timeout=DOWNLOAD_TIMEOUT)
         if not _verify(dest, size=obj["size"], md5=obj["md5"]):
             raise RuntimeError("DeepVariant 1.3.0 artifact failed verification: %s" % obj["path"])
+        if cached:
+            try:
+                _atomic_copy(dest, cached)
+            except OSError as exc:
+                sys.stderr.write("PEPPER env build: WARN could not populate artifact cache %s: %s\n"
+                                 % (cached, exc))
+                sys.stderr.flush()
 
 
 def _replace_once(text, old, new, label):
@@ -473,6 +496,10 @@ def _patch_pepper_cmake(src, staged_htslib, pybind_archive):
     new = ('SOURCE_DIR "%s"\n'
            '        DOWNLOAD_COMMAND ""\n' % _cmake_path(staged_htslib))
     text = _replace_once(text, old, new, "htslib.cmake URL")
+    old_cfg = ("./configure --prefix=${CMAKE_BINARY_DIR}/htslib --disable-lzma "
+               "--disable-s3 --disable-plugins --disable-bz2 --disable-libcurl")
+    new_cfg = old_cfg + " --without-libdeflate"
+    text = _replace_once(text, old_cfg, new_cfg, "htslib.cmake configure flags")
     open(htslib_cmake, "w", encoding="utf-8").write(text)
 
     pybind_cmake = os.path.join(src, "pepper", "modules", "pybind11.cmake")
@@ -492,6 +519,18 @@ def _patch_pepper_cmake(src, staged_htslib, pybind_archive):
     open(pybind_cmake, "w", encoding="utf-8").write(text)
 
 
+def _patch_margin_cmake(src):
+    cmake = os.path.join(src, "CMakeLists.txt")
+    if not os.path.isfile(cmake):
+        raise RuntimeError("margin source tree is missing CMakeLists.txt")
+    text = open(cmake, encoding="utf-8").read()
+    old = ("COMMAND ./configure --disable-lzma --disable-s3 --disable-plugins "
+           "--disable-bz2 --disable-libcurl")
+    new = old + " --without-libdeflate"
+    open(cmake, "w", encoding="utf-8").write(
+        _replace_once(text, old, new, "margin CMakeLists.txt htslib configure flags"))
+
+
 def _build_margin(data_root, work, env, cc, cxx, aux_dir, cache_root=None):
     src = os.path.join(work, "margin")
     _fetch_tree(MARGIN_TREE, src, work, cache_root=cache_root)
@@ -500,6 +539,7 @@ def _build_margin(data_root, work, env, cc, cxx, aux_dir, cache_root=None):
     _fetch_tree(SONLIB_TREE, os.path.join(src, "externalTools", "sonLib"), work, cache_root=cache_root)
     if not os.path.isfile(os.path.join(src, "CMakeLists.txt")):
         raise RuntimeError("margin source tree is missing CMakeLists.txt")
+    _patch_margin_cmake(src)
     _prepare_htslib(htslib_src, aux_dir)
     bdir = os.path.join(work, "margin-build")
     os.makedirs(bdir)
@@ -630,7 +670,7 @@ class BuildPyWithArtifacts(build_py):
         try:
             env, cc, cxx = _tool_env()
             aux_dir = _automake_aux_dir(env)
-            _fetch_dv_binaries(data_root)
+            _fetch_dv_binaries(data_root, cache_root=cache_root)
             _build_margin(data_root, work, env, cc, cxx, aux_dir, cache_root=cache_root)
             _build_pepper(data_root, work, env, cc, cxx, aux_dir, cache_root=cache_root)
             layers = json.load(open(os.path.join(HERE, PKG, "layers.json"), encoding="utf-8"))
