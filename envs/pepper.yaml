@@ -163,4 +163,7 @@ dependencies:
       - typing-extensions==4.12.2
       - packaging==25.0
       - pyparsing==3.1.4
-      - setuptools==70.3.0
+      # Torch 1.10's torch_version.py imports pkg_resources.packaging, which
+      # setuptools 70 removed; keep the runtime pin below 70. The PEPPER
+      # build backend stays pinned to setuptools==70.3.0 in pyproject.toml.
+      - setuptools==69.5.1

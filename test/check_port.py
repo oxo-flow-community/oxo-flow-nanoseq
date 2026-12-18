@@ -329,7 +329,7 @@ def main():
         "envs/pepper.yaml": (
             "pytorch=1.10.0", "torchvision=0.11.2", "unzip=6.0",
             "tensorflow=2.7.0", "PyYAML==5.4.1", "onnx==1.10.0",
-            "onnxruntime=1.10.0", "pysam=0.19.1", "setuptools==70.3.0",
+            "onnxruntime=1.10.0", "pysam=0.19.1", "setuptools==69.5.1",
             "automake=1.16.5=pl5321ha770c72_0",
         ),
     }
