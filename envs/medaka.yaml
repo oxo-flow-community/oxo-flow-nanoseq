@@ -8,7 +8,13 @@
 # extensions (including the R941 model data), and TensorFlow 2.2.2 is pinned
 # from PyPI with its complete 2.2-era dependency set; compiled C extensions
 # themselves come from the era-matched bioconda/conda-forge packages below so
-# pip only installs the pinned wheels.
+# pip only installs the pinned wheels. The conda parasail-python 1.3.3 package
+# ships a parasail-1.3.3.dist-info (verified) so medaka's `parasail` requirement
+# is satisfied without a PyPI source build. markdown==3.3.7 on Python < 3.10
+# requires importlib-metadata (+ zipp), and ont-fast5-api requires packaging;
+# both closures are pinned below. progressbar33==2.4 is a pure-Python sdist
+# built by pip build isolation at env-creation time.
+# Build-time egress: conda-forge/bioconda and PyPI.
 name: medaka
 channels:
   - conda-forge
@@ -61,5 +67,8 @@ dependencies:
       - setuptools==70.3.0
       - medaka==1.4.4
       - ont-fast5-api==3.3.0
+      - packaging==25.0
+      - importlib-metadata==8.5.0
+      - zipp==3.20.2
       - progressbar33==2.4
       - edlib==1.3.9.post1

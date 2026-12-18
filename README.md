@@ -74,7 +74,9 @@ cd oxo-flow-nanoseq
   request 6 CPUs and 42 GB. Size your `-j`/thread budget and machine
   accordingly.
 - **Tools** — all rules run from pinned conda environment specs under
-  `envs/` (conda-forge + bioconda plus pinned PyPI wheels); no container
+  `envs/` (conda-forge/bioconda builds plus exact PyPI version pins,
+  commit-pinned git sources, and repo-local pinned-source installers); no
+  container
   runtime is required. Three branch-gated variant callers need tooling that
   is not fully installable from bioconda/conda-forge and use their own specs:
   - `envs/medaka.yaml` — medaka 1.4.4 from the PyPI cp38 wheel (which ships
@@ -86,9 +88,15 @@ cd oxo-flow-nanoseq
     (`numpy=1.18.5`, `h5py=2.10.0`, `pysam=0.16.0.1`, `mappy=2.17`,
     `parasail-python=1.3.3`, `pyspoa=0.0.9`, `samtools`/`bcftools`/`htslib`
     1.12, `whatshap=1.1`, `cffi=1.17.0`, `intervaltree=3.1.0`,
-    `requests=2.32.3`). (bioconda's medaka=1.4.4 package is unsolvable on
-    the fleet: it needs `tensorflow 2.2.*`, which conda-forge dropped and
-    Anaconda's defaults channel is ToS-gated.)
+    `requests=2.32.3`). `ont-fast5-api`'s `packaging` and `markdown`'s
+    `importlib-metadata`/`zipp` closure on Python < 3.10 are pinned
+    (`packaging==25.0`, `importlib-metadata==8.5.0`, `zipp==3.20.2`);
+    conda `parasail-python` ships a `parasail-1.3.3.dist-info` so pip does
+    not rebuild parasail, and `progressbar33==2.4` is a pure-Python sdist
+    built by pip build isolation at env-creation time. (bioconda's
+    medaka=1.4.4 package is unsolvable on the fleet: it needs
+    `tensorflow 2.2.*`, which conda-forge dropped and Anaconda's defaults
+    channel is ToS-gated.)
   - `envs/deepvariant.yaml` — DeepVariant 1.4.0 official prebuilt binaries
     and the WGS model fetched at env-build time from Google's public GCS
     bucket (pinned GCS generation + md5; ~415 MB; helper bundle
@@ -98,18 +106,32 @@ cd oxo-flow-nanoseq
     samtools/bcftools 1.15.1, `unzip=6.0`, `parallel`, and the upstream
     Python runtime pins (`intervaltree==3.0.2`, `contextlib2==21.6.0`,
     `psutil==5.9.8`, `altair==4.1.0`, `Pillow==9.5.0`, `ipython==8.12.2`,
-    `tf-slim` at tag `v1.1.0`, ...). The launcher extracts each zipapp itself
-    and runs it with `sys.executable` (the Bazel stub's `/usr/bin/python3` is
-    never used). The 1.4.0 `_message.so` needs only four libm symbols
-    versioned `GLIBC_2.29`; `cli.py` rewrites that verneed to the
-    ABI-identical `GLIBC_2.2.5`, so the binaries load on the glibc 2.28 bench
-    host. The installer accepts an optional `OXO_DV_ARTIFACT_CACHE` directory
+    `tf-slim` pinned to commit `a143c8241b12e00a441678f9d527c6a488166863`
+    (tag `v1.1.0`), the complete `requests==2.32.3` closure
+    (`certifi==2024.8.30`, `charset-normalizer==3.3.2`, `idna==3.10`,
+    `urllib3==2.2.3`), and the pinned conda `crcmod=1.7` build rather than
+    its PyPI sdist). The launcher extracts each zipapp itself and runs the
+    entrypoint with `sys.executable` via a `runpy` bootstrap that explicitly
+    removes the extracted script directory and cwd from `sys.path` (Python
+    3.8 ignores `PYTHONSAFEPATH`; the Bazel stub's `/usr/bin/python3` is never
+    used). The 1.4.0 `_message.so` needs only four libm symbols versioned
+    `GLIBC_2.29`; `cli.py` rewrites that verneed to the ABI-identical
+    `GLIBC_2.2.5`, so the binaries load on the glibc 2.28 bench host. The
+    installer accepts an optional `OXO_DV_ARTIFACT_CACHE` directory
     (`<dir>/<version>/<artifact path>`, verified by size + md5) as a
     build-time cache for slow/flaky egress; it is not required. The upstream
     module hard-codes WGS, and only that model is staged.
+    **Build-time egress** for this spec: GitHub (tf-slim commit), Google
+    `storage.googleapis.com` (DeepVariant 1.4.0 zipapps/model), plus
+    conda-forge/bioconda and PyPI. The `deepvariant` rule passes a rule-scoped
+    `--intermediate_results_dir` and removes it on exit (wrapper also cleans
+    any temporary directory it creates).
   - `envs/pepper.yaml` — PEPPER-Margin-DeepVariant r0.8 CPU: PEPPER commit
     `a796f0d` and Margin commit `69f6fff` (release_prep + pinned htslib/sonLib
-    submodules) built from pinned source tarballs; DeepVariant 1.3.0 official
+    submodules) built from pinned source tarballs whose size + SHA-256 are
+    verified before extraction; PEPPER's CMake htslib 1.9 and pybind11 2.6.2
+    archives are likewise size + SHA-256 verified and the CMake files are
+    patched to fetch/verify the local copies; DeepVariant 1.3.0 official
     binaries from GCS (pinned generation + md5); the PEPPER V8 and ONT
     DeepVariant models (which upstream distributes only inside the image)
     extracted from two sha256-pinned upstream image layers (~2 GB, build-time
@@ -121,23 +143,51 @@ cd oxo-flow-nanoseq
     torchvision 0.11.2 CPU (matching the image's torch 1.10.0), onnxruntime
     1.10.0, onnx 1.10.0, `PyYAML==5.4.1` (PEPPER calls `yaml.load` without a
     Loader), `hyperopt==0.2.7`, `pysam=0.19.1`, samtools/bcftools 1.15.1 +
-    htslib 1.17 (image built 1.11). `torchnet` is omitted: PEPPER imports it only
-    in training/test scripts, never in `call_variant`. The DeepVariant 1.3.0
-    `_message.so` gets the same GLIBC_2.29 -> 2.2.5 verneed rewrite as 1.4.0.
-    This env is CPU-only (`deepvariant_gpu=true` unsupported).
+    htslib 1.17 (image built 1.11). `tf-slim` is pinned to commit
+    `a143c8241b12e00a441678f9d527c6a488166863`, and the `requests` and
+    `ipython` PyPI closures are fully pinned (including `certifi`,
+    `charset-normalizer`, `idna`, `urllib3`, `jedi`/`parso`,
+    `prompt-toolkit`/`wcwidth`, `stack-data`/`executing`/`asttokens`/
+    `pure-eval`, `traitlets`, `pexpect`/`ptyprocess`, `pygments`, `backcall`,
+    `decorator`, `pickleshare`, `matplotlib-inline`). `torchnet` is omitted:
+    PEPPER imports it only in training/test scripts, never in `call_variant`.
+    The DeepVariant 1.3.0 `_message.so` gets the same GLIBC_2.29 -> 2.2.5
+    verneed rewrite as 1.4.0. This env is CPU-only (`deepvariant_gpu=true`
+    unsupported) and stages **only the ONT R9.4.1 Guppy5 sup models**; the
+    `--ont_r10_q20` and `--hifi` wrapper profiles fail clearly instead of
+    looking for model files absent from the pinned layers. The
+    `run_pepper_margin_deepvariant` wrapper runs each stage via argv lists
+    with fail-closed exit/output checks (no `tee`/`;` masking), validates
+    sample names/arguments, and clears rule-owned intermediates and stale
+    outputs at start for honest `--rerun` behavior. Build-time login-side
+    egress required: GitHub (codeload/release archives + tf-slim), Google
+    `storage.googleapis.com`, Docker Hub
+    (`auth.docker.io`/`registry-1.docker.io` for model layers), plus
+    conda-forge/bioconda and PyPI. Set `OXO_PEPPER_ARTIFACT_CACHE=<dir>` to
+    reuse verified downloads keyed by SHA-256; download/configure/compile
+    timeouts default to 300/600/1800 s and are overridable via
+    `OXO_PEPPER_DOWNLOAD_TIMEOUT`, `OXO_PEPPER_CONFIGURE_TIMEOUT`, and
+    `OXO_PEPPER_BUILD_TIMEOUT`. `wget==3.2` is a pure-Python sdist built by
+    pip build isolation at env-creation time.
   Both `envs/deepvariant.yaml` and `envs/pepper.yaml` embed a
   `# helper-bundle-sha256` over their `_tools` installer tree (checked
   offline by `test/check_port.py`), so any helper fix changes the spec bytes
   and therefore the bench env name/marker (bench env-prebuild hashes only the
-  spec file). The specs are conda-solver verified on linux-64.
-  **Known PEPPER build constraint:** `envs/pepper.yaml` fetches its two
-  sha256-pinned model layers from Docker Hub; on the csu-bioinfo bench host
+  spec file). The specs are conda-solver verified on linux-64. Sdist-only
+  PyPI pins in these specs (`wget==3.2`, `progressbar33==2.4`, `wrapt==1.12.1`,
+  `intervaltree==3.0.2`, `termcolor==1.1.0`) are pure-Python or build an
+  optional C extension; pip's default build isolation fetches its build
+  toolchain from PyPI at env-creation time (crcmod now uses a pinned conda
+  build instead of its sdist).
+  **Known PEPPER build constraint:** `envs/pepper.yaml` needs Docker Hub for
+  its two sha256-pinned model layers; on the csu-bioinfo bench host
   `auth.docker.io`/`registry-1.docker.io` are unreachable (DNS resolves them
   to 31.13.87.33 and connections time out), and the layers total ~2 GB, so
   that env was not materialized on the host in this pass. Its conda solve is
   verified; the medaka and DeepVariant 1.4 envs were built and smoke-tested
-  on the host (see Test). Build PEPPER on a host with Docker Hub access
-  (login-side; the compute node is offline).
+  on the host (see Test). Build PEPPER on a host with GitHub, GCS, and Docker
+  Hub access (login-side; the compute node is offline), optionally seeding
+  `OXO_PEPPER_ARTIFACT_CACHE` from a prior verified build.
 
 ## Usage
 
@@ -334,6 +384,11 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     (`--arg barcode_kit=RBK001 --arg qcat_simple=true`), not in the
     `[config]` defaults. The static MultiQC workflow summary reflects the
     defaults (`Barcode Kit: Auto`), not per-run CLI overrides.
+13. **PEPPER model profiles**: the pinned upstream image layers distribute
+    only the ONT R9.4.1 Guppy5 sup PEPPER/DeepVariant models. The conda env
+    therefore supports `--ont_r9_guppy5_sup` (the workflow default) and fails
+    clearly for `--ont_r10_q20`/`--hifi`; those profiles need separate model
+    staging if ever enabled.
 
 ## Test
 
@@ -343,9 +398,12 @@ bash test/run.sh
 
 Runs cheap offline assertions (`test/check_port.py`: upstream defaults vs
 fixture overrides, README consistency, strict pipeline shells, metadata
-inventory), then `validate` + `lint` + `dry-run` plan checks with both the
-default config and `test/fixtures/fixture.args`, plus expanded-command
-checks — the same gate CI runs on every push.
+inventory, structural env pin/closure checks, helper hardening guards), then
+`test/test_pepper_wrapper.py` (fake-tool wrapper tests covering success,
+rerun failure injection with stale outputs, shell-metacharacter rejection and
+clear R10 failure), then `validate` + `lint` + `dry-run` plan checks with
+both the default config and `test/fixtures/fixture.args`, plus
+expanded-command checks — the same gate CI runs on every push.
 
 Environment smoke tests were run on the csu-bioinfo bench host (glibc 2.28,
 2026-12-18):
@@ -367,6 +425,13 @@ Environment smoke tests were run on the csu-bioinfo bench host (glibc 2.28,
 - `envs/pepper.yaml` conda-solves with EXIT=0, but was not materialized on
   csu-bioinfo: Docker Hub is unreachable from the host (see the PEPPER build
   constraint above), so its full build remains unverified on this host.
+
+The materialized-env smoke tests above were run on the prior pin set. This
+revision adds the exact PyPI closure pins, commit-pinned `tf-slim`, and
+helper hardening; the updated specs were re-solved with `conda --dry-run`
+(linux-64) and the helper wrapper was exercised by the offline failure
+injection test, but the environments were not rebuilt here (that would
+re-download the pinned DeepVariant/model artifacts).
 
 Bench profile coverage: the live bench runs the default `protocol = DNA`
 path with its host profile args (`--arg barcode_kit=RBK001

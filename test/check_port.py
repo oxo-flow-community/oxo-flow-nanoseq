@@ -42,6 +42,22 @@ def parse_rules(text):
     return rules
 
 
+def parse_env_spec(text):
+    """Return (conda requirements, pip requirements) with comments stripped."""
+    conda, pip = [], []
+    in_pip = False
+    for raw in text.splitlines():
+        if re.match(r"^\s*-\s+pip:\s*(?:#.*)?$", raw):
+            in_pip = True
+            continue
+        m = re.match(r"^\s*-\s+(.+?)\s*$", raw)
+        if not m:
+            continue
+        value = m.group(1).split(" #", 1)[0].strip()
+        (pip if in_pip else conda).append(value)
+    return conda, pip
+
+
 def shell_has_pipe(shell):
     for line in shell.splitlines():
         if line.lstrip().startswith("#"):
@@ -119,6 +135,11 @@ def main():
             "tmp=\"${out}.tmp.$$\"",
             '[ -s "$tmp" ]',
             'mv -f "$tmp" "$out"',
+        ],
+        "medaka_variant": [
+            "set -euo pipefail",
+            'rm -rf "$OUT_DIR"',
+            '[ -s "$OUT_DIR/round_1.vcf" ]',
         ],
         "fastqc": ["set -euo pipefail"],
         "nanoplot": ["set -euo pipefail"],
@@ -203,6 +224,90 @@ def main():
             check(m.group(1) == actual,
                   "%s helper-bundle-sha256 is stale (spec %s != bundle %s); update it after changing %s"
                   % (spec_rel, m.group(1), actual, bundle_rel))
+
+    # 7b. Every PyPI requirement in the three variant-calling specs is an exact
+    # version pin or a 40-hex commit pin, with the previously unpinned
+    # closures made explicit.
+    env_specs = {}
+    for spec_rel in ("envs/deepvariant.yaml", "envs/pepper.yaml", "envs/medaka.yaml"):
+        conda_deps, pip_deps = parse_env_spec(read(os.path.join(ROOT, spec_rel)))
+        env_specs[spec_rel] = (conda_deps, pip_deps)
+        for req in pip_deps:
+            if req.startswith("./") or req.startswith("../"):
+                continue
+            if "@" in req:
+                check(re.search(r"@[0-9a-f]{40}$", req) is not None,
+                      "%s has a non-commit-pinned VCS requirement %r" % (spec_rel, req))
+            else:
+                check(re.match(r"^[A-Za-z0-9_.-]+==[^\s=]+$", req) is not None,
+                      "%s has an unpinned PyPI requirement %r" % (spec_rel, req))
+
+    dv_conda, dv_pip = env_specs["envs/deepvariant.yaml"]
+    pep_conda, pep_pip = env_specs["envs/pepper.yaml"]
+    med_conda, med_pip = env_specs["envs/medaka.yaml"]
+    commit_pin = "tf-slim @ git+https://github.com/google-research/tf-slim.git@a143c8241b12e00a441678f9d527c6a488166863"
+    for spec_rel, pip_deps in (("envs/deepvariant.yaml", dv_pip), ("envs/pepper.yaml", pep_pip)):
+        check(commit_pin in pip_deps,
+              "%s must pin tf-slim to commit a143c8241b12e00a441678f9d527c6a488166863" % spec_rel)
+        for need in ("certifi==2024.8.30", "charset-normalizer==3.3.2",
+                     "idna==3.10", "urllib3==2.2.3"):
+            check(need in pip_deps, "%s missing requests closure pin %r" % (spec_rel, need))
+    for need in ("backcall==0.2.0", "decorator==5.1.1", "jedi==0.18.2",
+                 "parso==0.8.4", "matplotlib-inline==0.1.6", "pickleshare==0.7.5",
+                 "prompt-toolkit==3.0.43", "wcwidth==0.2.13", "pygments==2.17.2",
+                 "stack-data==0.6.3", "executing==2.0.1", "pure-eval==0.2.2",
+                 "traitlets==5.14.3", "pexpect==4.9.0", "ptyprocess==0.7.0"):
+        check(need in pep_pip, "envs/pepper.yaml missing ipython closure pin %r" % need)
+    for need in ("packaging==25.0", "importlib-metadata==8.5.0", "zipp==3.20.2"):
+        check(need in med_pip, "envs/medaka.yaml missing transitive pin %r" % need)
+    check("crcmod=1.7=py38h01eb140_1010" in dv_conda and "crcmod==1.7" not in dv_pip,
+          "envs/deepvariant.yaml must use the pinned conda crcmod build, not the PyPI sdist")
+
+    # 7c. Helper hardening: no shell/tee masking in the PEPPER wrapper, no
+    # predictable shared /tmp names or unpinned source fetches, explicit
+    # sys.path filtering for Python 3.8, and DV1.4 intermediate cleanup.
+    wrapper_rel = "envs/_tools/pepper_r0_8/pepper_r0_8/run_pepper_margin_deepvariant.py"
+    wrapper = read(os.path.join(ROOT, wrapper_rel))
+    for forbidden in ("shell=True", "subprocess.check_call", "tee ", "tempfile.mktemp"):
+        check(forbidden not in wrapper, "%s still contains %r" % (wrapper_rel, forbidden))
+    for need in ("_prepare_workdirs", "_ensure_outputs", "_remove_path",
+                 "_validate_safe_name", "_run_stage", "os.replace"):
+        check(need in wrapper, "%s missing hardening helper %r" % (wrapper_rel, need))
+    dv1_rule = rules.get("deepvariant", "")
+    for need in ("set -euo pipefail", "--intermediate_results_dir=\"$INT_DIR\"",
+                 "trap 'rm -rf \"$INT_DIR\"' EXIT"):
+        check(need in dv1_rule, "deepvariant rule missing %r" % need)
+    for setup_rel in ("envs/_tools/pepper_r0_8/setup.py",
+                      "envs/_tools/deepvariant_1_4_0/setup.py"):
+        setup_text = read(os.path.join(ROOT, setup_rel))
+        check("tempfile.mktemp" not in setup_text,
+              "%s uses deprecated tempfile.mktemp" % setup_rel)
+    pep_setup = read(os.path.join(ROOT, "envs/_tools/pepper_r0_8/setup.py"))
+    for need in ("HTSLIB_1_9", "PYBIND11_2_6_2", "PEPPER_TREE", "MARGIN_TREE",
+                 "HTSLIB_TREE", "SONLIB_TREE", "OXO_PEPPER_ARTIFACT_CACHE",
+                 "EXPECTED_HASH SHA256", "URL_HASH SHA256", "posixpath.normpath"):
+        check(need in pep_setup, "PEPPER setup.py missing %r" % need)
+    for forbidden in ("/tmp/oxo-pepper-layer", "lstrip(\"./\")", "dest + \".part\""):
+        check(forbidden not in pep_setup, "PEPPER setup.py still contains %r" % forbidden)
+    for cli_rel in (
+        "envs/_tools/deepvariant_1_4_0/deepvariant_1_4_0/cli.py",
+        "envs/_tools/pepper_r0_8/pepper_r0_8/cli.py",
+    ):
+        cli_text = read(os.path.join(ROOT, cli_rel))
+        check("_BOOTSTRAP" in cli_text and "runpy.run_path" in cli_text
+              and "sys.path[:]" in cli_text,
+              "%s must explicitly filter script dir from sys.path on Python 3.8" % cli_rel)
+        check("[sys.executable, main_filename]" not in cli_text,
+              "%s still invokes the extracted script directly" % cli_rel)
+    for rv_rel in (
+        "envs/_tools/deepvariant_1_4_0/deepvariant_1_4_0/run_deepvariant.py",
+        "envs/_tools/pepper_r0_8/pepper_r0_8/run_deepvariant.py",
+    ):
+        rv_text = read(os.path.join(ROOT, rv_rel))
+        check("in docker" not in rv_text and "insider docker" not in rv_text,
+              "%s still has stale docker wording" % rv_rel)
+        check("created_intermediate_dir" in rv_text and "shutil.rmtree" in rv_text,
+              "%s must clean wrapper-created intermediate dirs" % rv_rel)
 
     # 8. Env pins, zipapp launcher interpreter/glibc handling, build hygiene and
     # container-path removal (regression guards for the container-to-conda port).

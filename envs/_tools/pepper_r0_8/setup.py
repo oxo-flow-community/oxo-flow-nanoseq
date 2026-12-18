@@ -13,7 +13,16 @@ packages on the fleet:
     upstream image layers (the only place upstream distributes them).
 
 Everything is staged at environment-build time; the compute node never needs
-outbound access. Licenses are in LICENSES/.
+outbound access. Every fetched source archive is pinned by exact size + SHA-256
+and the CMake modules are patched to use the verified local copies; Docker
+model layers are pinned by digest + size; GCS DeepVariant zipapps are pinned by
+generation + md5 + size. Build-time login-side egress is therefore required to
+GitHub (codeload/release assets), Google storage.googleapis.com, and
+auth.docker.io/registry-1.docker.io, in addition to conda/PyPI. Set
+OXO_PEPPER_ARTIFACT_CACHE=<dir> to reuse verified downloads keyed by sha256.
+Download/configure/compile timeouts default to 300/600/1800 s and can be
+overridden by OXO_PEPPER_DOWNLOAD_TIMEOUT, OXO_PEPPER_CONFIGURE_TIMEOUT, and
+OXO_PEPPER_BUILD_TIMEOUT. Licenses are in LICENSES/.
 """
 import atexit
 import base64
@@ -21,12 +30,14 @@ import glob
 import hashlib
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 from setuptools import setup
@@ -62,6 +73,44 @@ MARGIN_COMMIT = "69f6fff4bfbbeb441137a06fe9a0fd31543c1d83"
 HTSLIB_COMMIT = "1832d3a1b75133e55fb6abffc3f50f8a6ed5ceae"
 SONLIB_COMMIT = "9d61ebeaec1aaeb465cb54ef6392b20e3242d945"
 CODELOAD = "https://codeload.github.com/%s/tar.gz/%s"
+
+# Every build-time fetched source artifact is pinned by exact size + SHA-256.
+PEPPER_TREE = {
+    "url": CODELOAD % ("kishwarshafin/pepper", PEPPER_COMMIT),
+    "size": 3167714,
+    "sha256": "d8bd6e6c1fb88ca4be20d4c8e582bf740609125d25cc869c10e630e7c1fdfa7c",
+}
+MARGIN_TREE = {
+    "url": CODELOAD % ("UCSC-nanopore-cgl/margin", MARGIN_COMMIT),
+    "size": 6559144,
+    "sha256": "595b2c9850b0bf2f32790f066d91a38289aedaa421ab2c24105ab5f9ac3aed00",
+}
+HTSLIB_TREE = {
+    "url": CODELOAD % ("samtools/htslib", HTSLIB_COMMIT),
+    "size": 1285984,
+    "sha256": "ce1f330d7ffb5a90005557da54cd9a30cbe5642376e55b95523ae7a49a2db4cd",
+}
+SONLIB_TREE = {
+    "url": CODELOAD % ("benedictpaten/sonLib", SONLIB_COMMIT),
+    "size": 278957,
+    "sha256": "b9993a19e440eca6fa498c2e0ee0ec466c2a18d651455a39da322eba6b31b7ff",
+}
+# Source archives fetched by PEPPER's own CMake modules, staged and verified
+# here so CMake never pulls an unverified remote URL.
+HTSLIB_1_9 = {
+    "url": "https://github.com/samtools/htslib/releases/download/1.9/htslib-1.9.tar.bz2",
+    "size": 1178859,
+    "sha256": "e04b877057e8b3b8425d957f057b42f0e8509173621d3eccaedd0da607d9929a",
+}
+PYBIND11_2_6_2 = {
+    "url": "https://github.com/pybind/pybind11/archive/v2.6.2.tar.gz",
+    "size": 647954,
+    "sha256": "8ff2fff22df038f5cd02cea8af56622bc67f5b64534f1b83b9f133b8366acff2",
+}
+
+DOWNLOAD_TIMEOUT = int(os.environ.get("OXO_PEPPER_DOWNLOAD_TIMEOUT", "300"))
+CONFIGURE_TIMEOUT = int(os.environ.get("OXO_PEPPER_CONFIGURE_TIMEOUT", "600"))
+BUILD_TIMEOUT = int(os.environ.get("OXO_PEPPER_BUILD_TIMEOUT", "1800"))
 
 
 def _prefix():
@@ -104,7 +153,7 @@ def _tool_env():
     return env, cc, cxx
 
 
-def _run(cmd, cwd, env, timeout=3600):
+def _run(cmd, cwd, env, timeout=BUILD_TIMEOUT):
     sys.stderr.write("PEPPER env build: %s\n" % " ".join(cmd))
     sys.stderr.flush()
     subprocess.run(cmd, cwd=cwd, env=env, check=True, timeout=timeout)
@@ -132,13 +181,35 @@ def _verify(path, size=None, md5=None, sha256=None):
     return True
 
 
-def _download(url, dest, size=None, md5=None, sha256=None, headers=None, timeout=300, retries=3):
+def _cache_root():
+    root = os.environ.get("OXO_PEPPER_ARTIFACT_CACHE")
+    return os.path.abspath(root) if root else None
+
+
+def _cache_path(cache_root, sha256):
+    return os.path.join(cache_root, sha256) if cache_root else None
+
+
+def _atomic_copy(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cache-", suffix=".part", dir=os.path.dirname(dst))
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _download(url, dest, size=None, md5=None, sha256=None, headers=None, timeout=DOWNLOAD_TIMEOUT, retries=3):
     if _verify(dest, size, md5, sha256):
         return
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     last = None
     for attempt in range(1, retries + 1):
-        tmp = dest + ".part"
+        fd, tmp = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=os.path.dirname(dest))
+        os.close(fd)
         try:
             req = urllib.request.Request(url, headers=headers or {"User-Agent": "oxo-flow-pepper-installer/0.8.0"})
             h_md5, h_sha = hashlib.md5(), hashlib.sha256()
@@ -173,21 +244,55 @@ def _download(url, dest, size=None, md5=None, sha256=None, headers=None, timeout
             time.sleep(2 * attempt)
 
 
-def _fetch_tree(url, dest):
-    """Download a GitHub codeload tar.gz and extract it with the top dir stripped."""
+def _fetch_pinned(url, dest, size, sha256, label, headers=None, timeout=DOWNLOAD_TIMEOUT, retries=3, cache_root=None):
+    if not size or not sha256:
+        raise RuntimeError("refusing to fetch unpinned artifact: %s" % label)
+    if _verify(dest, size=size, sha256=sha256):
+        return dest
+    cached = _cache_path(cache_root, sha256)
+    if cached and _verify(cached, size=size, sha256=sha256):
+        sys.stderr.write("PEPPER env build: using cached %s\n" % label)
+        sys.stderr.flush()
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        _atomic_copy(cached, dest)
+        if not _verify(dest, size=size, sha256=sha256):
+            raise RuntimeError("cache copy failed verification: %s" % label)
+        return dest
+    _download(url, dest, size=size, sha256=sha256, headers=headers, timeout=timeout, retries=retries)
+    if not _verify(dest, size=size, sha256=sha256):
+        raise RuntimeError("downloaded artifact failed verification: %s" % label)
+    if cached:
+        try:
+            _atomic_copy(dest, cached)
+        except OSError as exc:
+            sys.stderr.write("PEPPER env build: WARN could not populate artifact cache %s: %s\n" % (cached, exc))
+            sys.stderr.flush()
+    return dest
+
+
+def _fetch_tree(artifact, dest, work, cache_root=None):
+    """Fetch a pinned GitHub codeload tarball and extract it with the top dir stripped."""
     os.makedirs(dest, exist_ok=True)
-    tmp = tempfile.mktemp(suffix=".tar.gz")
+    staging = tempfile.mkdtemp(prefix="fetch-", dir=work)
     try:
-        _download(url, tmp, timeout=300)
-        with tarfile.open(tmp, "r:gz") as tf:
+        archive = os.path.join(staging, "source.tar.gz")
+        _fetch_pinned(artifact["url"], archive, artifact["size"], artifact["sha256"],
+                      artifact["url"], cache_root=cache_root)
+        dest_abs = os.path.abspath(dest)
+        with tarfile.open(archive, "r:gz") as tf:
             for member in tf.getmembers():
-                parts = member.name.split("/", 1)
+                raw = member.name
+                if not raw or raw.startswith("/") or ".." in raw.split("/"):
+                    raise RuntimeError("unsafe archive member in %s: %r" % (artifact["url"], raw))
+                parts = raw.split("/", 1)
                 if len(parts) < 2 or not parts[1]:
                     continue
-                rel = parts[1]
+                rel = posixpath.normpath(parts[1])
+                if rel in (".", "..") or rel.startswith("../") or rel.startswith("/"):
+                    raise RuntimeError("unsafe archive member in %s: %r" % (artifact["url"], raw))
                 target = os.path.abspath(os.path.join(dest, rel))
-                if not (target == os.path.abspath(dest) or target.startswith(os.path.abspath(dest) + os.sep)):
-                    continue
+                if not (target == dest_abs or target.startswith(dest_abs + os.sep)):
+                    raise RuntimeError("archive member escapes destination in %s: %r" % (artifact["url"], raw))
                 if member.isdir():
                     os.makedirs(target, exist_ok=True)
                 elif member.isfile():
@@ -196,12 +301,16 @@ def _fetch_tree(url, dest):
                         shutil.copyfileobj(src, out)
                     os.chmod(target, member.mode & 0o777)
                 elif member.issym():
+                    link = member.linkname
+                    if link.startswith("/") or ".." in link.split("/"):
+                        raise RuntimeError("unsafe symlink in %s: %r" % (artifact["url"], raw))
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     if not os.path.lexists(target):
-                        os.symlink(member.linkname, target)
+                        os.symlink(link, target)
+                elif member.islnk():
+                    raise RuntimeError("hard links are not supported in %s: %r" % (artifact["url"], raw))
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _fetch_dv_binaries(data_root):
@@ -210,20 +319,54 @@ def _fetch_dv_binaries(data_root):
         dest = os.path.join(data_root, "dv", obj["path"])
         sys.stderr.write("PEPPER env build: fetching DeepVariant 1.3.0 %s\n" % obj["path"])
         sys.stderr.flush()
-        _download(obj["url"], dest, size=obj["size"], md5=obj["md5"], timeout=300)
+        _download(obj["url"], dest, size=obj["size"], md5=obj["md5"], timeout=DOWNLOAD_TIMEOUT)
+        if not _verify(dest, size=obj["size"], md5=obj["md5"]):
+            raise RuntimeError("DeepVariant 1.3.0 artifact failed verification: %s" % obj["path"])
 
 
-def _build_margin(data_root, work, env, cc, cxx):
+def _replace_once(text, old, new, label):
+    if text.count(old) != 1:
+        raise RuntimeError("unexpected upstream %s; cannot pin build artifact" % label)
+    return text.replace(old, new)
+
+
+def _file_url(path):
+    return "file://" + urllib.parse.quote(os.path.abspath(path))
+
+
+def _patch_pepper_cmake(src, htslib_archive, pybind_archive):
+    htslib_cmake = os.path.join(src, "pepper", "modules", "htslib.cmake")
+    text = open(htslib_cmake, encoding="utf-8").read()
+    old = "URL https://github.com/samtools/htslib/releases/download/1.9/htslib-1.9.tar.bz2"
+    new = "URL %s\n        URL_HASH SHA256=%s" % (_file_url(htslib_archive), HTSLIB_1_9["sha256"])
+    open(htslib_cmake, "w", encoding="utf-8").write(_replace_once(text, old, new, "htslib.cmake"))
+
+    pybind_cmake = os.path.join(src, "pepper", "modules", "pybind11.cmake")
+    text = open(pybind_cmake, encoding="utf-8").read()
+    old_url = 'set(PYBIND11_URL "https://github.com/pybind/pybind11/archive/v${PYBIND11_VERSION}.tar.gz")'
+    new_url = 'set(PYBIND11_URL "%s")\nset(PYBIND11_SHA256 "%s")' % (
+        _file_url(pybind_archive), PYBIND11_2_6_2["sha256"])
+    text = _replace_once(text, old_url, new_url, "pybind11.cmake URL")
+    old_dl = "file(DOWNLOAD ${PYBIND11_URL} ${PYBIND11_DOWNLOAD_PATH})"
+    new_dl = ("file(DOWNLOAD ${PYBIND11_URL} ${PYBIND11_DOWNLOAD_PATH}\n"
+              "        EXPECTED_HASH SHA256=${PYBIND11_SHA256})")
+    open(pybind_cmake, "w", encoding="utf-8").write(_replace_once(text, old_dl, new_dl, "pybind11.cmake download"))
+
+
+def _build_margin(data_root, work, env, cc, cxx, cache_root=None):
     src = os.path.join(work, "margin")
-    _fetch_tree(CODELOAD % ("UCSC-nanopore-cgl/margin", MARGIN_COMMIT), src)
-    _fetch_tree(CODELOAD % ("samtools/htslib", HTSLIB_COMMIT), os.path.join(src, "externalTools", "htslib"))
-    _fetch_tree(CODELOAD % ("benedictpaten/sonLib", SONLIB_COMMIT), os.path.join(src, "externalTools", "sonLib"))
+    _fetch_tree(MARGIN_TREE, src, work, cache_root=cache_root)
+    _fetch_tree(HTSLIB_TREE, os.path.join(src, "externalTools", "htslib"), work, cache_root=cache_root)
+    _fetch_tree(SONLIB_TREE, os.path.join(src, "externalTools", "sonLib"), work, cache_root=cache_root)
+    if not os.path.isfile(os.path.join(src, "CMakeLists.txt")):
+        raise RuntimeError("margin source tree is missing CMakeLists.txt")
     bdir = os.path.join(work, "margin-build")
     os.makedirs(bdir)
     cmake = _find_tool(["cmake"])
     _run([cmake, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=" + cc, "-DCMAKE_CXX_COMPILER=" + cxx,
-          "-DCMAKE_PREFIX_PATH=" + PREFIX, "-DZLIB_ROOT=" + PREFIX, "-DHDF5_ROOT=" + PREFIX, src], bdir, env)
-    _run([cmake, "--build", ".", "--target", "margin", "--parallel", "2"], bdir, env)
+          "-DCMAKE_PREFIX_PATH=" + PREFIX, "-DZLIB_ROOT=" + PREFIX, "-DHDF5_ROOT=" + PREFIX, src],
+         bdir, env, timeout=CONFIGURE_TIMEOUT)
+    _run([cmake, "--build", ".", "--target", "margin", "--parallel", "2"], bdir, env, timeout=BUILD_TIMEOUT)
     binary = os.path.join(bdir, "margin")
     if not os.path.isfile(binary):
         raise RuntimeError("margin build did not produce %s" % binary)
@@ -234,9 +377,18 @@ def _build_margin(data_root, work, env, cc, cxx):
     shutil.copytree(os.path.join(src, "params"), os.path.join(dest, "params"), dirs_exist_ok=True)
 
 
-def _build_pepper(data_root, work, env, cc, cxx):
+def _build_pepper(data_root, work, env, cc, cxx, cache_root=None):
     src = os.path.join(work, "pepper")
-    _fetch_tree(CODELOAD % ("kishwarshafin/pepper", PEPPER_COMMIT), src)
+    _fetch_tree(PEPPER_TREE, src, work, cache_root=cache_root)
+    if not os.path.isfile(os.path.join(src, "CMakeLists.txt")):
+        raise RuntimeError("pepper source tree is missing CMakeLists.txt")
+    htslib_archive = os.path.join(work, "htslib-1.9.tar.bz2")
+    pybind_archive = os.path.join(work, "pybind11-v2.6.2.tar.gz")
+    _fetch_pinned(HTSLIB_1_9["url"], htslib_archive, HTSLIB_1_9["size"], HTSLIB_1_9["sha256"],
+                  "htslib-1.9.tar.bz2", cache_root=cache_root)
+    _fetch_pinned(PYBIND11_2_6_2["url"], pybind_archive, PYBIND11_2_6_2["size"], PYBIND11_2_6_2["sha256"],
+                  "pybind11 v2.6.2", cache_root=cache_root)
+    _patch_pepper_cmake(src, htslib_archive, pybind_archive)
     bdir = os.path.join(work, "pepper-build")
     os.makedirs(bdir)
     cmake = _find_tool(["cmake"])
@@ -248,8 +400,9 @@ def _build_pepper(data_root, work, env, cc, cxx):
     libs = sorted(glob.glob(os.path.join(PREFIX, "lib", "libpython3.8*.so*")) + glob.glob(os.path.join(PREFIX, "lib", "libpython3.8*.a")))
     if libs:
         args.append("-DPYTHON_LIBRARY=" + libs[0])
-    _run(args + [src], bdir, env)
-    _run([cmake, "--build", ".", "--target", "PEPPER", "PEPPER_VARIANT", "--parallel", "2"], bdir, env)
+    _run(args + [src], bdir, env, timeout=CONFIGURE_TIMEOUT)
+    _run([cmake, "--build", ".", "--target", "PEPPER", "PEPPER_VARIANT", "--parallel", "2"],
+         bdir, env, timeout=BUILD_TIMEOUT)
     site = os.path.join(data_root, "pepper", "site")
     os.makedirs(site, exist_ok=True)
     for pkgname in ("pepper", "pepper_variant"):
@@ -266,33 +419,51 @@ def _build_pepper(data_root, work, env, cc, cxx):
         open(os.path.join(dest, "__init__.py"), "w").close()
 
 
-def _extract_layer(layer, data_root, token):
+def _extract_layer(layer, data_root, work, cache_root, token_provider):
     digest = layer["digest"]
+    if not digest.startswith("sha256:"):
+        raise RuntimeError("unsupported Docker layer digest: %s" % digest)
+    sha256 = digest.split(":", 1)[1]
+    size = layer["size"]
     url = "https://registry-1.docker.io/v2/kishwars/pepper_deepvariant/blobs/" + digest
-    tmp = os.path.join(tempfile.gettempdir(), "oxo-pepper-layer-" + digest.split(":")[-1][:16] + ".tgz")
-    sys.stderr.write("PEPPER env build: fetching model layer %s (%d bytes)\n" % (digest[:19], layer["size"]))
-    sys.stderr.flush()
-    _download(url, tmp, size=layer["size"], sha256=digest.split(":")[-1],
-              headers={"Authorization": "Bearer " + token, "User-Agent": "oxo-flow-pepper-installer/0.8.0"},
-              timeout=1800, retries=3)
+    layer_dir = tempfile.mkdtemp(prefix="layer-", dir=work)
     try:
+        tmp = os.path.join(layer_dir, "layer.tgz")
+        cached = _cache_path(cache_root, sha256)
+        headers = {"User-Agent": "oxo-flow-pepper-installer/0.8.0"}
+        if not (cached and _verify(cached, size=size, sha256=sha256)):
+            headers["Authorization"] = "Bearer " + token_provider()
+        sys.stderr.write("PEPPER env build: fetching model layer %s (%d bytes)\n" % (digest[:19], size))
+        sys.stderr.flush()
+        _fetch_pinned(url, tmp, size, sha256, "model layer " + digest[:19],
+                      headers=headers, timeout=DOWNLOAD_TIMEOUT, retries=3, cache_root=cache_root)
+        data_abs = os.path.abspath(data_root)
         with tarfile.open(tmp, "r:gz") as tf:
             for member in tf:
                 if not member.isfile():
                     continue
-                name = member.name.lstrip("./")
-                if not any(name.startswith(prefix) for prefix in layer["prefixes"]):
+                raw = member.name
+                if not raw or raw.startswith("/") or ".." in raw.split("/"):
+                    raise RuntimeError("unsafe layer member: %r" % member.name)
+                name = posixpath.normpath(raw)
+                if name in (".", "..") or name.startswith("../") or name.startswith("/") or "/../" in name:
+                    raise RuntimeError("unsafe layer member: %r" % member.name)
+                if not any(name == prefix or name.startswith(prefix + "/") or name.startswith(prefix + ".")
+                           for prefix in layer["prefixes"]):
                     continue
                 rel = name[len("opt/"):] if name.startswith("opt/") else name
+                rel = posixpath.normpath(rel)
+                if rel in (".", "..") or rel.startswith("../") or rel.startswith("/"):
+                    raise RuntimeError("unsafe layer member path: %r" % member.name)
                 target = os.path.abspath(os.path.join(data_root, rel))
-                if not target.startswith(os.path.abspath(data_root) + os.sep):
-                    continue
+                if not target.startswith(data_abs + os.sep):
+                    raise RuntimeError("layer member escapes data dir: %r" % member.name)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with tf.extractfile(member) as src, open(target, "wb") as out:
                     shutil.copyfileobj(src, out)
+                os.chmod(target, member.mode & 0o777)
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        shutil.rmtree(layer_dir, ignore_errors=True)
 
 
 def _registry_token():
@@ -308,16 +479,18 @@ class BuildPyWithArtifacts(build_py):
         data_root = os.path.join(self.build_lib, PKG, "data")
         os.makedirs(data_root, exist_ok=True)
         work = tempfile.mkdtemp(prefix="oxo-pepper-build-")
+        cache_root = _cache_root()
         try:
             env, cc, cxx = _tool_env()
             _fetch_dv_binaries(data_root)
-            _build_margin(data_root, work, env, cc, cxx)
-            _build_pepper(data_root, work, env, cc, cxx)
+            _build_margin(data_root, work, env, cc, cxx, cache_root=cache_root)
+            _build_pepper(data_root, work, env, cc, cxx, cache_root=cache_root)
             layers = json.load(open(os.path.join(HERE, PKG, "layers.json"), encoding="utf-8"))
-            token = _registry_token()
             for layer in layers["layers"]:
-                _extract_layer(layer, data_root, token)
-            missing = [rel for rel in layers["expected_files"] if not os.path.isfile(os.path.join(data_root, rel))]
+                _extract_layer(layer, data_root, work, cache_root, _registry_token)
+            missing = [rel for rel in layers["expected_files"]
+                       if not os.path.isfile(os.path.join(data_root, rel))
+                       or os.path.getsize(os.path.join(data_root, rel)) <= 0]
             if missing:
                 raise RuntimeError("PEPPER model layers did not contain expected files: %s" % ", ".join(missing))
         finally:

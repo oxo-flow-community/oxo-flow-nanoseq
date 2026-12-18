@@ -12,6 +12,20 @@ from .glibc_compat import patch_glibc229_libm
 
 _DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
+# Python 3.8 ignores PYTHONSAFEPATH; avoid putting the extracted script
+# directory (or the caller's cwd) on sys.path by running the entry point via
+# runpy after explicitly filtering sys.path.
+_BOOTSTRAP = (
+    "import os, runpy, sys\n"
+    "main = sys.argv[1]\n"
+    "extra = sys.argv[2:]\n"
+    "script_dir = os.path.dirname(os.path.abspath(main))\n"
+    "cwd = os.path.abspath(os.getcwd())\n"
+    "sys.path[:] = [p for p in sys.path if p and os.path.abspath(p) not in (script_dir, cwd)]\n"
+    "sys.argv = [main] + extra\n"
+    "runpy.run_path(main, run_name='__main__')\n"
+)
+
 
 def _set_lib_path(env=None):
     target = os.environ if env is None else env
@@ -88,7 +102,7 @@ def _run_zipapp(name):
         env["RUNFILES_DIR"] = module_space
         env["PYTHONSAFEPATH"] = "1"
         _set_lib_path(env)
-        rc = subprocess.call([sys.executable, main_filename] + sys.argv[1:], env=env)
+        rc = subprocess.call([sys.executable, "-c", _BOOTSTRAP, main_filename] + sys.argv[1:], env=env)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(rc)

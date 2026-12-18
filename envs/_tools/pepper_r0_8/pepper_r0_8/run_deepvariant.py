@@ -31,13 +31,14 @@
 This script currently provides the most common use cases and standard models.
 If you want to access more flags that are available in `make_examples`,
 `call_variants`, and `postprocess_variants`, you can also call them separately
-using the binaries in the Docker image.
+using the installed DeepVariant command-line entry points.
 
 For more details, see:
 https://github.com/google/deepvariant/blob/r1.3/docs/deepvariant-quick-start.md
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,9 +80,9 @@ flags.DEFINE_boolean(
     'Optional. If True, only prints out commands without executing them.')
 flags.DEFINE_string(
     'intermediate_results_dir', None,
-    'Optional. If specified, this should be an existing '
-    'directory that is visible insider docker, and will be '
-    'used to to store intermediate outputs.')
+    'Optional. If specified, this should be an existing directory used '
+    'to store intermediate outputs. If omitted, a temporary directory is '
+    'created and removed automatically.')
 flags.DEFINE_string(
     'logging_dir', None, 'Optional. Directory where we should write log files '
     'for each stage and optionally runtime reports.')
@@ -465,34 +466,48 @@ def main(_):
 
   intermediate_results_dir = check_or_create_intermediate_results_dir(
       FLAGS.intermediate_results_dir)
+  created_intermediate_dir = FLAGS.intermediate_results_dir is None
+  try:
+    if FLAGS.logging_dir and not os.path.isdir(FLAGS.logging_dir):
+      logging.info('Creating a directory for logs in %s', FLAGS.logging_dir)
+      os.makedirs(FLAGS.logging_dir)
 
-  if FLAGS.logging_dir and not os.path.isdir(FLAGS.logging_dir):
-    logging.info('Creating a directory for logs in %s', FLAGS.logging_dir)
-    os.makedirs(FLAGS.logging_dir)
-
-  commands_logfiles = create_all_commands_and_logfiles(intermediate_results_dir)
-  print('\n***** Intermediate results will be written to {} '
-        'in docker. ****\n'.format(intermediate_results_dir))
-  for command, logfile in commands_logfiles:
-    print('\n***** Running the command:*****\n{}\n'.format(command))
-    if not FLAGS.dry_run:
-      fp = open(logfile, 'w') if logfile is not None else None
-      with subprocess.Popen(
-          command,
-          stdout=subprocess.PIPE,
-          stderr=subprocess.STDOUT,
-          bufsize=1,
-          shell=True,
-          executable='/bin/bash',
-          universal_newlines=True) as proc:
-        for line in proc.stdout:
-          print(line, end='')
+    commands_logfiles = create_all_commands_and_logfiles(intermediate_results_dir)
+    print('\n***** Intermediate results will be written to {} '
+          '****\n'.format(intermediate_results_dir))
+    for command, logfile in commands_logfiles:
+      print('\n***** Running the command:*****\n{}\n'.format(command))
+      if not FLAGS.dry_run:
+        fp = open(logfile, 'w') if logfile is not None else None
+        try:
+          with subprocess.Popen(
+              command,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              bufsize=1,
+              shell=True,
+              executable='/bin/bash',
+              universal_newlines=True) as proc:
+            for line in proc.stdout:
+              print(line, end='')
+              if fp is not None:
+                print(line, end='', file=fp)
+        finally:
           if fp is not None:
-            print(line, end='', file=fp)
-      if fp is not None:
-        fp.close()
-      if proc.returncode != 0:
-        sys.exit(proc.returncode)
+            fp.close()
+        if proc.returncode != 0:
+          sys.exit(proc.returncode)
+    if not FLAGS.dry_run:
+      expected = [('output_vcf', FLAGS.output_vcf)]
+      if FLAGS.output_gvcf is not None:
+        expected.append(('output_gvcf', FLAGS.output_gvcf))
+      for flag_name, path in expected:
+        if path is None or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+          sys.stderr.write('--{} was not produced: {}\n'.format(flag_name, path))
+          sys.exit(1)
+  finally:
+    if created_intermediate_dir and os.path.isdir(intermediate_results_dir):
+      shutil.rmtree(intermediate_results_dir, ignore_errors=True)
 
 
 if __name__ == '__main__':

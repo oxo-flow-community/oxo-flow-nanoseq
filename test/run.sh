@@ -27,6 +27,12 @@ fi
 echo "==> offline assertions (defaults, fixture overrides, README, strict shells, metadata)"
 python3 test/check_port.py
 
+echo "==> PEPPER wrapper failure-injection tests"
+python3 test/test_pepper_wrapper.py
+
+echo "==> PEPPER installer pin/cache/extraction helper tests"
+python3 test/test_pepper_setup.py
+
 echo "==> validate"
 "$OXO" validate main.oxoflow
 
