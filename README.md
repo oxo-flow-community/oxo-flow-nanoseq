@@ -130,19 +130,32 @@ cd oxo-flow-nanoseq
     `a796f0d` and Margin commit `69f6fff` (release_prep + pinned htslib/sonLib
     submodules) built from pinned source tarballs whose size + SHA-256 are
     verified before extraction; PEPPER's CMake htslib 1.9 and pybind11 2.6.2
-    archives are likewise size + SHA-256 verified and the CMake files are
-    patched to fetch/verify the local copies; DeepVariant 1.3.0 official
-    binaries from GCS (pinned generation + md5); the PEPPER V8 and ONT
-    DeepVariant models (which upstream distributes only inside the image)
-    extracted from two sha256-pinned upstream image layers (~2 GB, build-time
-    login-side network required); conda-forge TensorFlow 2.7.0 CPU (2.5.0 has
+    archives are likewise size + SHA-256 verified (htslib 1.9 is extracted and
+    patched in the installer and pybind11 uses its verified local archive).
+    The pinned conda `automake=1.16.5` package supplies
+    `config.guess`/`config.sub`/`install-sh`/`missing`/`compile`/`depcomp`,
+    staged into both htslib trees before autoconf 2.71-generated `configure`
+    runs, and both htslib `configure.ac` files get the upstream 1.17
+    `basic_host` fix so autoconf 2.71's canonical-host check succeeds (the
+    installer also sets `CPATH`/`LIBRARY_PATH` to the env prefix because pip's
+    build-isolation subprocess does not source conda compiler activation);
+    both htslib configure invocations add `--without-libdeflate` so the static
+    `libhts.a` links only zlib, matching the upstream container builds.
+    DeepVariant 1.3.0 official binaries come from GCS (pinned generation +
+    md5); the PEPPER V8 and ONT DeepVariant models (which upstream distributes
+    only inside the image) are extracted from two sha256-pinned upstream image
+    layers (~2 GB, build-time login-side network required unless cached);
+    conda-forge TensorFlow 2.7.0 CPU (2.5.0 has
     no conda-forge build and conflicts with PEPPER's h5py 2.10 / numpy 1.19
     stack in one pip resolve; the DV 1.3.0 `make_examples.zip` zipapp renders
     `--help` under the DV 1.4 env's TF 2.7/glibc-2.28 in the smoke test),
     `numpy=1.19.5`, `h5py=2.10.0`, PyTorch 1.10.0 CPU +
     torchvision 0.11.2 CPU (matching the image's torch 1.10.0), onnxruntime
     1.10.0, onnx 1.10.0, `PyYAML==5.4.1` (PEPPER calls `yaml.load` without a
-    Loader), `hyperopt==0.2.7`, `pysam=0.19.1`, samtools/bcftools 1.15.1 +
+    Loader), `setuptools==69.5.1` runtime (torch 1.10 imports
+    `pkg_resources.packaging`, removed in setuptools 70; the PEPPER build
+    backend stays pinned to `setuptools==70.3.0` in its `pyproject.toml`),
+    `hyperopt==0.2.7`, `pysam=0.19.1`, samtools/bcftools 1.15.1 +
     htslib 1.17 (image built 1.11). `tf-slim` is pinned to commit
     `a143c8241b12e00a441678f9d527c6a488166863`, and the `requests` and
     `ipython` PyPI closures are fully pinned (including `certifi`,
@@ -164,7 +177,8 @@ cd oxo-flow-nanoseq
     `storage.googleapis.com`, Docker Hub
     (`auth.docker.io`/`registry-1.docker.io` for model layers), plus
     conda-forge/bioconda and PyPI. Set `OXO_PEPPER_ARTIFACT_CACHE=<dir>` to
-    reuse verified downloads keyed by SHA-256; download/configure/compile
+    reuse verified source archives and model layers (keyed by SHA-256) and
+    DeepVariant zipapps (keyed by `dv-<md5hex>`); download/configure/compile
     timeouts default to 300/600/1800 s and are overridable via
     `OXO_PEPPER_DOWNLOAD_TIMEOUT`, `OXO_PEPPER_CONFIGURE_TIMEOUT`, and
     `OXO_PEPPER_BUILD_TIMEOUT`. `wget==3.2` is a pure-Python sdist built by
@@ -182,12 +196,16 @@ cd oxo-flow-nanoseq
   **Known PEPPER build constraint:** `envs/pepper.yaml` needs Docker Hub for
   its two sha256-pinned model layers; on the csu-bioinfo bench host
   `auth.docker.io`/`registry-1.docker.io` are unreachable (DNS resolves them
-  to 31.13.87.33 and connections time out), and the layers total ~2 GB, so
-  that env was not materialized on the host in this pass. Its conda solve is
-  verified; the medaka and DeepVariant 1.4 envs were built and smoke-tested
-  on the host (see Test). Build PEPPER on a host with GitHub, GCS, and Docker
-  Hub access (login-side; the compute node is offline), optionally seeding
-  `OXO_PEPPER_ARTIFACT_CACHE` from a prior verified build.
+  to 31.13.87.33 and connections time out), and the layers total ~2 GB.
+  `envs/pepper.yaml` was nevertheless materialized and smoke-tested on the
+  host on 2026-12-18 using a verified `OXO_PEPPER_ARTIFACT_CACHE` seeded
+  with the pinned source archives, DeepVariant 1.3.0 zipapps, and two model
+  layers (`pepper-06fa6ecb`; see Test). A fresh build still needs login-side
+  egress to GitHub (codeload archives + `tf-slim`), conda-forge/bioconda,
+  PyPI, GCS (or cached zipapps), and Docker Hub (or cached layers); seed
+  `OXO_PEPPER_ARTIFACT_CACHE` from a prior verified build where egress is
+  restricted. The compute node is offline; environment builds happen on the
+  login node.
 
 ## Usage
 
@@ -422,16 +440,27 @@ Environment smoke tests were run on the csu-bioinfo bench host (glibc 2.28,
   rewrite (absl exits 1 after `--help` usage).
 - The PEPPER DeepVariant 1.3.0 `make_examples.zip` also renders `--help`
   under the DV 1.4 env's TF 2.7 / glibc 2.28 after the same launcher rewrite.
-- `envs/pepper.yaml` conda-solves with EXIT=0, but was not materialized on
-  csu-bioinfo: Docker Hub is unreachable from the host (see the PEPPER build
-  constraint above), so its full build remains unverified on this host.
+- `envs/pepper.yaml` was materialized on csu-bioinfo as `pepper-06fa6ecb`
+  (2026-12-18) from the pinned spec and verified
+  `OXO_PEPPER_ARTIFACT_CACHE` (source archives, DeepVariant 1.3.0 zipapps,
+  and model layers); the conda solve, full pip/CMake build, and pin audit
+  (`check_env_pins.py` exit 0) passed in 4m53s. `run_pepper_margin_deepvariant
+  --help`, `pepper_variant --help`, `pepper --help`, and `margin --help` exit
+  0; `run_deepvariant --help` and `make_examples --help` render usage (absl
+  exits 1 after help, as for DV 1.4). Python imports of TensorFlow 2.7.0,
+  torch 1.10.0, numpy 1.19.5, h5py 2.10.0, pysam 0.19.1, and the PEPPER /
+  PEPPER_VARIANT extensions load; `PEPPER_VARIANT.FASTA_handler` reads the
+  fixture FASTA (the two pybind11 modules register overlapping C++ type
+  names, so they are imported in separate processes, as the workflow invokes
+  them).
 
-The materialized-env smoke tests above were run on the prior pin set. This
-revision adds the exact PyPI closure pins, commit-pinned `tf-slim`, and
-helper hardening; the updated specs were re-solved with `conda --dry-run`
-(linux-64) and the helper wrapper was exercised by the offline failure
-injection test, but the environments were not rebuilt here (that would
-re-download the pinned DeepVariant/model artifacts).
+The medaka and DeepVariant 1.4 smoke tests above were run on the prior pin
+set. This revision adds the PEPPER build fixes (automake aux staging,
+htslib `basic_host`/zlib-only configure, pybind11 binary dir, DeepVariant
+cache support, runtime `setuptools==69.5.1`) and materialized
+`envs/pepper.yaml` on the host; `test/run.sh` (offline checks, wrapper and
+helper tests, validate/lint/dry-run) passed on the host for the final
+commit. Other environments were not rebuilt in this revision.
 
 Bench profile coverage: the live bench runs the default `protocol = DNA`
 path with its host profile args (`--arg barcode_kit=RBK001
