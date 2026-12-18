@@ -8,8 +8,30 @@ FIXTURE_ARGS=$(cat test/fixtures/fixture.args)
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 
+echo "==> guard: no container directives in tracked *.oxoflow (all rules run on conda/pixi)"
+# Scope to tracked workflow files: CI clones the engine under oxo-flow-src/
+# inside the repo root and its templates legitimately contain container
+# directives; untracked files must not trip this guard.
+workflow_files=$(git ls-files '*.oxoflow')
+if [ -z "$workflow_files" ]; then
+  echo "guard: no tracked *.oxoflow files found (run from the repository checkout)"
+  exit 1
+fi
+container_hits=$(git ls-files -z '*.oxoflow' | xargs -0 grep -nHE '\b(docker|singularity)[[:space:]]*=' || true)
+if [ -n "$container_hits" ]; then
+  echo "container directives remain in workflow files:"
+  echo "$container_hits"
+  exit 1
+fi
+
 echo "==> offline assertions (defaults, fixture overrides, README, strict shells, metadata)"
 python3 test/check_port.py
+
+echo "==> PEPPER wrapper failure-injection tests"
+python3 test/test_pepper_wrapper.py
+
+echo "==> PEPPER installer pin/cache/extraction helper tests"
+python3 test/test_pepper_setup.py
 
 echo "==> validate"
 "$OXO" validate main.oxoflow

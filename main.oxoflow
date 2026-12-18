@@ -1059,6 +1059,7 @@ output = ["{config.out_dir}/variant_calling/medaka_variant/{sample}/round_1.vcf"
 description = "Call short variants with medaka"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "medaka"'
 shell = """
+set -euo pipefail
 ## split_mnps = params.split_mnps ? "-l" : "" (upstream)
 SPLIT_MNPS=""
 [ "{config.split_mnps}" = "true" ] && SPLIT_MNPS="-l"
@@ -1066,19 +1067,23 @@ SPLIT_MNPS=""
 PHASE_VCF=""
 [ "{config.phase_vcf}" = "true" ] && PHASE_VCF="-p"
 
+## Rule-scoped output directory: clear stale outputs before a --rerun.
+OUT_DIR="{config.out_dir}/variant_calling/medaka_variant/{sample}"
+rm -rf "$OUT_DIR"
+
 medaka_variant \\
     -d \\
     -f {config.reference} \\
     -i {input[0]} \\
-    -o {config.out_dir}/variant_calling/medaka_variant/{sample} \\
+    -o "$OUT_DIR" \\
     -t {threads} \\
     $SPLIT_MNPS \\
     $PHASE_VCF
 
 ## medaka 1.4.4 writes round_0_hap_mixed_unphased.vcf (+ .hdf); the
 ## declared output keeps the upstream round_1.vcf contract.
-mv {config.out_dir}/variant_calling/medaka_variant/{sample}/round_0_hap_mixed_unphased.vcf \\
-   {config.out_dir}/variant_calling/medaka_variant/{sample}/round_1.vcf
+mv "$OUT_DIR/round_0_hap_mixed_unphased.vcf" "$OUT_DIR/round_1.vcf"
+[ -s "$OUT_DIR/round_1.vcf" ]
 """
 
 [rules.resources]
@@ -1086,7 +1091,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/medaka:1.4.4--py38h130def0_0"
+conda = "envs/medaka.yaml"
 
 [[rules]]
 name = "medaka_bgzip_vcf"
@@ -1134,17 +1139,26 @@ output = [
     "{config.out_dir}/variant_calling/deepvariant/{sample}.vcf.gz",
     "{config.out_dir}/variant_calling/deepvariant/{sample}.g.vcf.gz",
 ]
-description = "Call short variants with DeepVariant (docker-only upstream)"
+description = "Call short variants with DeepVariant (conda env; upstream is docker-only)"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "deepvariant"'
 shell = """
+set -euo pipefail
 ## ext.args = "--model_type WGS" (upstream modules.config)
-/opt/deepvariant/bin/run_deepvariant \\
-    --ref={config.reference} \\
-    --reads={input[0]} \\
-    --output_vcf={config.out_dir}/variant_calling/deepvariant/{sample}.vcf.gz \\
-    --output_gvcf={config.out_dir}/variant_calling/deepvariant/{sample}.g.vcf.gz \\
+OUT_DIR="{config.out_dir}/variant_calling/deepvariant"
+INT_DIR="$OUT_DIR/{sample}.intermediate_results"
+rm -rf "$INT_DIR"
+rm -f "$OUT_DIR/{sample}.vcf.gz" "$OUT_DIR/{sample}.vcf.gz.tbi" \\
+      "$OUT_DIR/{sample}.g.vcf.gz" "$OUT_DIR/{sample}.g.vcf.gz.tbi"
+mkdir -p "$INT_DIR"
+trap 'rm -rf "$INT_DIR"' EXIT
+run_deepvariant \\
+    --ref="{config.reference}" \\
+    --reads="{input[0]}" \\
+    --output_vcf="$OUT_DIR/{sample}.vcf.gz" \\
+    --output_gvcf="$OUT_DIR/{sample}.g.vcf.gz" \\
     --model_type WGS \\
-    --num_shards={threads}
+    --num_shards={threads} \\
+    --intermediate_results_dir="$INT_DIR"
 """
 
 [rules.resources]
@@ -1152,7 +1166,7 @@ threads = 6
 memory = "42G"
 
 [rules.environment]
-docker = "google/deepvariant:1.4.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "deepvariant_tabix_vcf"
@@ -1203,9 +1217,9 @@ output = [
 description = "Call short variants with PEPPER-Margin-DeepVariant"
 when = 'config.call_variants && config.protocol == "DNA" && !config.skip_vc && config.variant_caller == "pepper_margin_deepvariant"'
 shell = """
-## gpu = params.deepvariant_gpu ? "-g" : "" (upstream); the CPU container is
-## pinned here — set deepvariant_gpu = true only after swapping the image to
-## docker.io/kishwars/pepper_deepvariant:r0.8-gpu
+## gpu = params.deepvariant_gpu ? "-g" : "" (upstream); the conda env is
+## CPU-only (no GPU torch/onnxruntime). Keep deepvariant_gpu = false here;
+## a GPU deployment would need a separate GPU env.
 GPU=""
 [ "{config.deepvariant_gpu}" = "true" ] && GPU="-g"
 ## ext.args = "--ont_r9_guppy5_sup" (upstream modules.config)
@@ -1224,7 +1238,7 @@ threads = 12
 memory = "84G"
 
 [rules.environment]
-docker = "docker.io/kishwars/pepper_deepvariant:r0.8"
+conda = "envs/pepper.yaml"
 
 # ---------------------------------------------------------------------------
 # 34-39. Structural variant calling (upstream: STRUCTURAL_VARIANT_CALLING,
