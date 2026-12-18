@@ -159,6 +159,27 @@ def main():
             pass
         else:
             raise AssertionError("unexpected htslib configure.ac was accepted")
+        with open(os.path.join(aux, "config.sub"), "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(os.path.join(aux, "config.sub"), 0o755)
+        class _Proc(object):
+            returncode = 0
+            stdout = (aux + "\n").encode()
+            stderr = b""
+        old_find, old_run = mod._find_tool, mod.subprocess.run
+        try:
+            mod._find_tool = lambda names: "/fake/automake"
+            mod.subprocess.run = lambda *a, **k: _Proc()
+            assert mod._automake_aux_dir({}) == os.path.abspath(aux)
+            os.remove(os.path.join(aux, "missing"))
+            try:
+                mod._automake_aux_dir({})
+            except RuntimeError as exc:
+                assert "missing" in str(exc), str(exc)
+            else:
+                raise AssertionError("automake libdir missing aux file accepted")
+        finally:
+            mod._find_tool, mod.subprocess.run = old_find, old_run
 
         # 2. Pinned archive fetch + safe extraction from a content-addressed cache.
         archive = make_tar_gz([("demo-deadbeef/README", b"hello"), ("demo-deadbeef/sub/a.txt", b"a")])
