@@ -132,7 +132,7 @@ def main(argv=None):
         sys.stderr.write(
             "fastq_stage: staged %s -> %s (%s)\n" % (source, args.output, origin)
         )
-    except (OSError, ValueError, gzip.BadGzipFile) as exc:
+    except (OSError, ValueError, EOFError) as exc:
         return fail(str(exc))
     return 0
 

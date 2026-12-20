@@ -83,6 +83,10 @@ def main(argv=None):
                 order.append(condition)
             grouped[condition].append(path_to_sample)
 
+        if len(grouped) < 2:
+            raise ValueError(
+                "xPore diffmod requires samples from at least two conditions"
+            )
         counts = [len(grouped[condition]) for condition in order]
         with_replicates = all(count >= 2 for count in counts)
         note = (
