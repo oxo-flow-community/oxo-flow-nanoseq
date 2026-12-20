@@ -571,6 +571,37 @@ and the figshare reference bundle is not staged. The upstream-faithful qcat
 Auto + EPI2ME path is also not exercised by the barcode-only fixture (its
 reads carry no nanopore adapter).
 
+### G2 scientific-audit regression tests (`test/test_audit_g2.py`)
+
+Executed offline regression tests cover the audit findings with deterministic
+fixtures and boundary stubs (no real minimap2/bambu/DESeq2/DEXSeq/xPore
+scientific algorithms are run):
+
+- `skip_demultiplexing=true` with a two-condition, two-replicate samplesheet:
+  `fastq_stage` stages pre-split reads into canonical `results/qcat/fastq`
+  paths and the full downstream plan (30+ runnable rules) is reachable;
+  missing/corrupt inputs fail closed and leave no stale output. A mutation
+  restoring the old fixed qcat outputs removes `fastq_stage` from the graph
+  and makes the plan unreachable.
+- Configurable barcodes: qcat with `barcode10`/`barcode11` passes directory
+  output validation and stages downstream; a stub producing only
+  `barcode01`/`barcode02` fails closed.
+- Condition metadata: `check_samplesheet.py` -> `sample_conditions.sh` maps
+  `barcode01/02 -> control` and `barcode03/04 -> treated` (replicates 1/2);
+  the old regex/barcode grouping mutation is shown to fail; DESeq2/DEXSeq
+  shells pass the condition map to Rscript and reject the old two-argument
+  call; `create_yml.py` xPore config and the xpore rule shell group control
+  vs treated (mutation removing the mapping reverts to barcode keys).
+- `minimap2_index` dependency: debug inspection and an actual targeted
+  `oxo-flow run` with stubs/fake conda prove `gtf2bed` produces the BED
+  before the cDNA index; a mutation removing `depends_on` loses the edge.
+- MultiQC skip flags (`skip_qc`/`skip_alignment` combinations): the report
+  links only existing inputs, with no dangling symlinks; mutation removing
+  the exists guard recreates dangling links.
+- Annotated-transcript fixture (`test/fixtures/rna/mini_genome.fa` +
+  `mini_annotation.gtf`): executed cDNA bambu/DESeq2/DEXSeq and directRNA
+  nanopolish/xPore branch shells with the two-condition samplesheet.
+
 ## Live verification
 
 Latest full-pipeline live runs: bioinfo-wsx (Docker, oxo-flow 0.20.1 +
