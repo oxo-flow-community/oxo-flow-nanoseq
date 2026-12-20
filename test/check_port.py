@@ -438,8 +438,10 @@ def main():
                     wf_text) is not None,
           "qcat must declare the qcat/fastq directory (arbitrary barcode kits)")
     qc = rules.get("qcat", "")
-    for needle in ("samples_list", "gzip -t"):
-        check(needle in qc, "qcat missing configured-barcode validation %r" % needle)
+    for needle in ("gzip -t", "qcat produced no .fastq.gz outputs"):
+        check(needle in qc, "qcat missing output validation %r" % needle)
+    check("barcode01.fastq.gz" not in qc and "barcode02.fastq.gz" not in qc,
+          "qcat shell still hard-codes barcode01/02")
     check(re.search(r'(?ms)name = "minimap2_index".*?depends_on = \["gtf2bed"\]',
                     wf_text) is not None,
           "minimap2_index must depend_on gtf2bed for --junc-bed ordering")

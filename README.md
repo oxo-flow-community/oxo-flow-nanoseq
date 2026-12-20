@@ -269,7 +269,7 @@ mirror the upstream modules byte-for-byte under each branch's parameters.
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | SAMPLESHEET_CHECK | `samplesheet_check` | python 3.8.3 | identical command (`check_samplesheet.py`, `not_changed` path arg) |
-| QCAT | `qcat` | qcat 1.1.0 | identical command (`-f`, `-b`, `--kit`, `--min-score`, zcat preamble, gzip); runs once on `input_path`. Defaults match upstream (`barcode_kit = "Auto"`, `qcat_simple = false` → no `--simple`, adapter-aware EPI2ME model). The shipped barcode-only fixture passes the test-only `--simple` via `test/fixtures/fixture.args` (`--arg barcode_kit=RBK001 --arg qcat_simple=true`; upstream has no `--simple`) because the adapter-aware model scores its reads below `--min-score`. Declares the `results/qcat/fastq` directory (any kit barcode names) and validates that every configured sample's `.fastq.gz` exists and is valid gzip; `fastq_stage` below declares the per-sample files |
+| QCAT | `qcat` | qcat 1.1.0 | identical command (`-f`, `-b`, `--kit`, `--min-score`, zcat preamble, gzip); runs once on `input_path`. Defaults match upstream (`barcode_kit = "Auto"`, `qcat_simple = false` → no `--simple`, adapter-aware EPI2ME model). The shipped barcode-only fixture passes the test-only `--simple` via `test/fixtures/fixture.args` (`--arg barcode_kit=RBK001 --arg qcat_simple=true`; upstream has no `--simple`) because the adapter-aware model scores its reads below `--min-score`. Declares the `results/qcat/fastq` directory (any kit barcode names) and validates non-empty gzip output; `fastq_stage` below validates each configured sample's canonical file and declares the per-sample outputs. The per-sample barcode domain comes from `[[sample_groups]]` (default `barcode01`/`barcode02`; edit `samples` or set `[workflow] sample_groups_file` for other kits) |
 | FASTQ_STAGE (pre-split input / qcat validation) | `fastq_stage` | python 3.8.3 (`scripts/stage_presplit_fastq.py`) | per-sample canonical `results/qcat/fastq/{sample}.fastq.gz` contract. When `skip_demultiplexing=false` it validates qcat's per-barcode output (non-empty valid gzip); when `skip_demultiplexing=true` it stages the samplesheet `input_file` (absolute or relative) or `pre_split_fastq_dir` fallback into the canonical path atomically. Being the declared producer keeps the full downstream plan reachable with pre-split reads |
 | NANOPLOT | `nanoplot` | NanoPlot 1.41.0 | identical command (`-t N --fastq`); upstream publishes all samples' fixed-named `NanoPlot-report.html` into one dir (silently clobbering) — the port isolates each sample in `nanoplot/<barcode>/` |
 | FASTQC | `fastqc` | fastqc 0.11.9 | identical command incl. the symlink-rename preamble; per-sample `<barcode>_fastqc.{html,zip}` |
@@ -436,7 +436,14 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     and validate non-empty outputs / clear failures. These guards are
     covered by executable branch tests (`test/test_branch_rules.py`).
 
-15. **Differential/modification condition metadata**: upstream
+15. **Configurable barcode domain**: the per-sample domain remains
+    `[[sample_groups]]` (default `barcode01`/`barcode02`); for another kit
+    edit its `samples` list or point `[workflow] sample_groups_file` at a
+    `name,samples` sheet. `qcat` declares the output directory (so any kit
+    barcode names pass output validation) and `fastq_stage` validates each
+    configured sample file, failing closed on a domain/output mismatch.
+
+16. **Differential/modification condition metadata**: upstream
     `run_deseq2.r`/`run_dexseq.r`/`create_yml.py` infer conditions from sample
     names, but this port's per-sample identity is the barcode. The port
     derives `barcode -> condition/replicate` from the validated samplesheet
@@ -445,17 +452,18 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     xPore; analyses require at least two conditions and DEXSeq's minimum
     replicate filters use the smallest condition size. This prevents every
     barcode from becoming its own condition (the former barcode-only regex).
-16. **Pre-split input and configurable barcodes**: `qcat` declares the
-    `results/qcat/fastq` directory (arbitrary kit barcodes) and validates the
-    configured sample set; the per-sample `fastq_stage` rule declares the
-    canonical files, validates qcat output, or stages samplesheet
-    `input_file`/`pre_split_fastq_dir` reads when `skip_demultiplexing=true`.
-17. **minimap2 index ordering and MultiQC skip flags**: `minimap2_index` now
+17. **Pre-split input**: the per-sample `fastq_stage` rule declares the
+    canonical `results/qcat/fastq/{sample}.fastq.gz` files, validates qcat's
+    per-barcode gzip output, or stages samplesheet
+    `input_file`/`pre_split_fastq_dir` reads when `skip_demultiplexing=true`
+    (failing closed when the configured sample domain is absent from qcat's
+    barcode output).
+18. **minimap2 index ordering and MultiQC skip flags**: `minimap2_index` now
     declares `depends_on = ["gtf2bed"]` (same ordering as `minimap2_align`) so
     the optional `--junc-bed` exists before an RNA index starts. MultiQC's
     input staging skips absent QC/alignment paths instead of creating dangling
     symlinks when `skip_qc`/`skip_alignment` disables their producers.
-18. **Offline RNA annotation fixture**: `test/fixtures/rna/mini_genome.fa` +
+19. **Offline RNA annotation fixture**: `test/fixtures/rna/mini_genome.fa` +
     `mini_annotation.gtf` (with the two-condition samplesheet fixture) drive
     executed cDNA/directRNA branch tests with stubbed tools; they do not
     replace a real-tool full run (see Test).

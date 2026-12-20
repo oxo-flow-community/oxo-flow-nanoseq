@@ -260,12 +260,18 @@ def test_configurable_barcodes():
                   "non-01/02 barcode not scheduled downstream: " + b)
             check(status.get("fastqc_cohort_" + b) == "run",
                   "non-01/02 barcode fastqc not scheduled: " + b)
-        # qcat must fail closed when the configured barcode set is absent.
+        # qcat accepts another kit's barcode names, but the configured
+        # sample contract fails closed at fastq_stage on a domain mismatch.
         sb2 = Sandbox(samples=samples)
         try:
             sb2.env["STUB_QCAT_BARCODES"] = "barcode01,barcode02"
             sb2.run_rule("samplesheet_check")
-            sb2.run_rule("qcat", expect_rc=1)
+            sb2.run_rule("qcat")
+            sb2.run_rule("fastq_stage", expect_rc=1)
+            for b in samples:
+                check(not os.path.exists(os.path.join(
+                    sb2.root, "results/qcat/fastq/%s.fastq.gz" % b)),
+                    "domain-mismatch staging left output for " + b)
         finally:
             sb2.cleanup()
     finally:

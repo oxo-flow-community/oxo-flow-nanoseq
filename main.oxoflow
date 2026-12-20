@@ -243,21 +243,19 @@ qcat \\
 for f in {config.out_dir}/qcat/fastq/*.fastq; do
   if [ -e "$f" ]; then gzip -f "$f"; fi
 done
-## Validate at least one output and every configured sample's canonical
-## barcode file (the declared directory alone would accept an empty run or
-## a fake barcode set). Arbitrary kit barcodes remain supported.
+## Validate at least one non-empty valid-gzip output. The declared directory
+## permits any kit barcode names; the per-sample fastq_stage rule below
+## validates each configured sample's canonical file (and fails closed when
+## the configured sample domain does not match the kit's barcode output).
 found=0
 for f in {config.out_dir}/qcat/fastq/*.fastq.gz; do
-    if [ -e "$f" ]; then found=1; break; fi
+    if [ -e "$f" ]; then
+        [ -s "$f" ] || { echo "qcat produced an empty fastq output $f" 1>&2; exit 1; }
+        gzip -t "$f" || { echo "qcat output is not valid gzip: $f" 1>&2; exit 1; }
+        found=1
+    fi
 done
 [ "$found" -eq 1 ] || { echo "qcat produced no .fastq.gz outputs" 1>&2; exit 1; }
-IFS=',' read -ra EXPECTED <<< "{config.samples_list}"
-for b in "${EXPECTED[@]}"; do
-    [ -n "$b" ] || continue
-    f="{config.out_dir}/qcat/fastq/$b.fastq.gz"
-    [ -s "$f" ] || { echo "qcat produced no non-empty fastq for configured sample $b" 1>&2; exit 1; }
-    gzip -t "$f" || { echo "qcat output is not valid gzip for configured sample $b" 1>&2; exit 1; }
-done
 """
 
 [rules.resources]
