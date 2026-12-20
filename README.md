@@ -452,6 +452,12 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     xPore; analyses require at least two conditions and DEXSeq's minimum
     replicate filters use the smallest condition size. This prevents every
     barcode from becoming its own condition (the former barcode-only regex).
+    FeatureCounts writes the BAM argument paths verbatim into count-column
+    headers (`results/minimap2/barcode01.sorted.bam`), while bambu writes
+    basename stems (`barcode01.sorted`); `scripts/count_matrix.R` normalizes
+    both to barcode IDs (basename + `.bam`/`.cram`/`.sam` and optional
+    `.sorted` suffix) before the condition-map join, so both quantification
+    branches of the DESeq2 and DEXSeq rules agree on sample identity.
 17. **Pre-split input**: the per-sample `fastq_stage` rule declares the
     canonical `results/qcat/fastq/{sample}.fastq.gz` files, validates qcat's
     per-barcode gzip output, or stages samplesheet
@@ -588,9 +594,11 @@ scientific algorithms are run):
 - `skip_demultiplexing=true` with a two-condition, two-replicate samplesheet:
   `fastq_stage` stages pre-split reads into canonical `results/qcat/fastq`
   paths and the full downstream plan (30+ runnable rules) is reachable;
-  missing/corrupt inputs fail closed and leave no stale output. A mutation
+  missing/corrupt inputs, empty validated samplesheets, and `@`-prefixed
+  non-FASTQ text fail closed and leave no stale output. A mutation
   restoring the old fixed qcat outputs removes `fastq_stage` from the graph
-  and makes the plan unreachable.
+  and makes the plan unreachable (the planner reports the missing barcode
+  producers).
 - Configurable barcodes: qcat with `barcode10`/`barcode11` passes directory
   output validation and stages downstream; a stub producing only
   `barcode01`/`barcode02` fails closed.
@@ -600,6 +608,14 @@ scientific algorithms are run):
   shells pass the condition map to Rscript and reject the old two-argument
   call; `create_yml.py` xPore config and the xpore rule shell group control
   vs treated (mutation removing the mapping reverts to barcode keys).
+- FeatureCounts DE headers: the featureCounts stub writes count headers from
+  the actual BAM argv paths (four samples, two conditions); both
+  `deseq2_featurecounts` and `dexseq_featurecounts` shells run, and when
+  `Rscript` is present the real `run_deseq2.r`/`run_dexseq.r` execute against
+  those files with test-only stub packages, mapping barcodes to
+  control/treated (bambu-style headers are also exercised). A mutation
+  restoring the old split-on-dot parsing makes both scripts fail; an explicit
+  probe reproduces the former `results, results.1` header collapse.
 - `minimap2_index` dependency: debug inspection and an actual targeted
   `oxo-flow run` with stubs/fake conda prove `gtf2bed` produces the BED
   before the cDNA index; a mutation removing `depends_on` loses the edge.

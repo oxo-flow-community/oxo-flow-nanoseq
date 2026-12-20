@@ -458,6 +458,16 @@ def main():
             check(needle in text, "%s missing G2 condition mapping %r" % (rel, needle))
         check('sub("(^[^-]+)_.*"' not in text,
               "%s still contains barcode condition regex" % rel)
+        check("count_matrix.R" in text,
+              "%s must source the shared count-matrix readers" % rel)
+        check("strsplit(colnames" not in text,
+              "%s still parses count headers by splitting on dots" % rel)
+    cm = read(os.path.join(ROOT, "scripts/count_matrix.R"))
+    for needle in ("normalize_count_sample_names",
+                   "read_featurecounts_gene_counts",
+                   "read_featurecounts_transcript_counts",
+                   "check.names = FALSE"):
+        check(needle in cm, "count_matrix.R missing featureCounts header guard %r" % needle)
     dex = read(os.path.join(ROOT, "scripts/run_dexseq.r"))
     check("length(sampleinfo$sample_id)/2" not in dex,
           "run_dexseq.r still uses n_samples/2 replicate filter")
@@ -465,7 +475,7 @@ def main():
     for needle in ("--conditions", "conditions[barcode]", "at least two conditions"):
         check(needle in cy, "create_yml.py missing G2 condition guard %r" % needle)
     for rel in ("scripts/sample_conditions.sh", "scripts/sample_conditions.R",
-                "scripts/stage_presplit_fastq.py"):
+                "scripts/count_matrix.R", "scripts/stage_presplit_fastq.py"):
         check(os.path.isfile(os.path.join(ROOT, rel)),
               "missing G2 helper %s" % rel)
     shc = read(os.path.join(ROOT, "scripts/sample_conditions.sh"))

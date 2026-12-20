@@ -69,18 +69,30 @@ def find_source(rows, barcode, fallback_dir):
 
 
 def validate_fastq_stream(handle, label):
-    first = b""
-    while True:
-        chunk = handle.read(8192)
-        if not chunk:
+    """Validate the first FASTQ record (4-line layout, header, +, quality)."""
+    lines = []
+    for _ in range(4):
+        raw = handle.readline()
+        if not raw:
             break
-        if not first:
-            first = chunk.lstrip()
-            if first and not first.startswith(b"@"):
-                raise ValueError("input %s does not look like FASTQ (missing @ header)" % label)
-            break
-    if not first:
+        lines.append(raw.rstrip(b"\r\n"))
+    if not lines or (len(lines) == 1 and not lines[0]):
         raise ValueError("input %s is empty" % label)
+    if len(lines) < 4:
+        raise ValueError("input %s is not a complete 4-line FASTQ record" % label)
+    header, seq, plus, qual = lines
+    if not header.startswith(b"@"):
+        raise ValueError("input %s does not look like FASTQ (missing @ header)" % label)
+    if not seq:
+        raise ValueError("input %s has an empty FASTQ sequence line" % label)
+    if not plus.startswith(b"+"):
+        raise ValueError("input %s is not FASTQ (missing + separator)" % label)
+    if not qual:
+        raise ValueError("input %s has an empty FASTQ quality line" % label)
+    if len(seq) != len(qual):
+        raise ValueError(
+            "input %s is not FASTQ (sequence/quality length mismatch)" % label
+        )
 
 
 def stage_fastq(source, output):

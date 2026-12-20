@@ -192,9 +192,9 @@ conda = "envs/python.yaml"
 # ---------------------------------------------------------------------------
 # 2. Demultiplex (upstream: QCAT, label process_medium)
 #    Runs once on the raw fastq; qcat writes one fastq per detected barcode.
-#    The declared outputs are the barcode set of the ported default path
-#    (upstream emits fastq/*.fastq.gz dynamically for whatever barcodes the
-#    kit/data contain).
+#    The declared output is the qcat/fastq directory (upstream emits
+#    fastq/*.fastq.gz dynamically for whatever barcodes the kit/data
+#    contain); per-sample canonical outputs are declared by fastq_stage.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "qcat"
@@ -288,8 +288,8 @@ out="$wd/{output[0]}"
 sheet="$wd/{config.out_dir}/pipeline_info/samplesheet.valid.csv"
 mkdir -p "$(dirname "$out")"
 if [ "{config.skip_demultiplexing}" = "true" ]; then
-    [ -s "$sheet" ] || { echo "fastq_stage: missing/empty validated samplesheet $sheet for {sample}" 1>&2; exit 1; }
     rm -f "$out"
+    [ -s "$sheet" ] || { echo "fastq_stage: missing/empty validated samplesheet $sheet for {sample}" 1>&2; exit 1; }
     python3 "$wd/scripts/stage_presplit_fastq.py" \
         --samplesheet "$sheet" \
         --barcode "{sample}" \

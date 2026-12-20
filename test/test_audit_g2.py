@@ -18,6 +18,9 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from branch_harness import ROOT, Sandbox, find_oxo  # noqa: E402
+from r_stubs import (  # noqa: E402
+    install_stub_library, r_binaries, run_r_script,
+)
 
 FAILURES = []
 
@@ -101,6 +104,31 @@ def run_shell_cmd(cmd, cwd):
     )
 
 
+def featurecounts_counts_text(kind, samples):
+    """Real subread featureCounts multi-sample output with BAM argv headers."""
+    annotation = ["Geneid", "Chr", "Start", "End", "Strand", "Length"]
+    bam_headers = ["results/minimap2/%s.sorted.bam" % b for b in samples]
+    lines = ["# Program:featureCounts v2.0.6; Command:featureCounts test"]
+    if kind == "transcript":
+        header = annotation + ["gene_id"] + bam_headers
+        rows = [
+            ("T1", "chr1", "1", "100", "+", "100", "G1"),
+            ("T2", "chr1", "101", "150", "+", "50", "G1"),
+            ("T3", "chr1", "200", "300", "+", "100", "G2"),
+        ]
+    else:
+        header = annotation + bam_headers
+        rows = [
+            ("G1", "chr1", "1", "100", "+", "100"),
+            ("G2", "chr1", "200", "300", "+", "100"),
+        ]
+    lines.append("\t".join(header))
+    for r_i, row in enumerate(rows):
+        counts = [str(10 + r_i + 2 * j) for j in range(len(samples))]
+        lines.append("\t".join(list(row) + counts))
+    return "\n".join(lines) + "\n"
+
+
 # ---------------------------------------------------------------------------
 # Finding: skip_demultiplexing unreachable downstream + configurable barcodes
 # ---------------------------------------------------------------------------
@@ -156,8 +184,12 @@ def test_skip_demultiplexing_plan():
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
         )
         if proc.returncode != 0:
-            # Also acceptable: the planner refuses the broken graph.
-            check(True, "mutant rejected")
+            # The planner refuses the broken graph because the fixed qcat
+            # outputs only cover barcode01/02 while the fixture has four.
+            diag = proc.stderr + proc.stdout
+            check("barcode03" in diag and "no rule produces it" in diag,
+                  "skip-demux mutation failed without the expected missing-"
+                  "producer diagnosis: %r" % diag[-1000:])
         else:
             mstatus = dict((p["name"], p["status"])
                            for p in json.loads(proc.stdout)["plan"])
@@ -193,6 +225,14 @@ def test_skip_demultiplexing_execution():
             check(run_shell_cmd(["gzip", "-t", path], sb.root).returncode == 0,
                   "staged output is not valid gzip: %s" % path)
 
+        # Empty validated samplesheet fails closed but still clears stale output.
+        open(os.path.join(sb.root, "results/pipeline_info/samplesheet.valid.csv"),
+             "w").write("")
+        gz_write(out1, "@stale\nAAAA\n+\nIIII\n")
+        sb.run_rule("fastq_stage", expect_rc=1)
+        check(not os.path.exists(out1),
+              "empty samplesheet guard left stale staged output")
+
         # Missing input_file fails closed and leaves no stale output.
         make_validated_sheet(sb.root, [
             ("sample", "1", "01", "", "test/fixtures/refs/genome.fa", ""),
@@ -214,6 +254,19 @@ def test_skip_demultiplexing_execution():
         sb.run_rule("fastq_stage", expect_rc=1)
         check(not os.path.exists(out1) and not os.path.exists(out2),
               "corrupt gzip input left stale staged output")
+
+        # Valid gzip whose first line is "@" but is not a 4-line FASTQ
+        # (missing "+" separator) fails closed.
+        badfq = os.path.join(sb.root, "in", "not_fastq.fastq.gz")
+        gz_write(badfq, "@header\nACGT\nnot-a-plus\nIIII\n")
+        make_validated_sheet(sb.root, [
+            ("sample", "1", "01", "in/not_fastq.fastq.gz", "test/fixtures/refs/genome.fa", ""),
+            ("sample", "2", "02", "in/not_fastq.fastq.gz", "test/fixtures/refs/genome.fa", ""),
+        ])
+        sb.run_rule("samplesheet_check")
+        sb.run_rule("fastq_stage", expect_rc=1)
+        check(not os.path.exists(out1) and not os.path.exists(out2),
+              "non-FASTQ @-prefixed input left stale staged output")
 
         # Fallback directory discovery (directory input option).
         sb2 = Sandbox(
@@ -388,29 +441,45 @@ def test_condition_metadata():
 
     # Rule-shell integration: all four DE rules pass the condition map to
     # Rscript and the real shell + stub contract rejects the old two-arg call.
-    for rule, count_rel, seen_name in (
-        ("deseq2", "results/bambu/counts_gene.txt", "deseq2.conditions.seen"),
-        ("dexseq", "results/bambu/counts_transcript.txt", "dexseq.conditions.seen"),
+    samples4 = ["barcode01", "barcode02", "barcode03", "barcode04"]
+    for rule, r_script, quant, count_rel, seen_name in (
+        ("deseq2", "run_deseq2.r", "bambu",
+         "results/bambu/counts_gene.txt", "deseq2.conditions.seen"),
+        ("dexseq", "run_dexseq.r", "bambu",
+         "results/bambu/counts_transcript.txt", "dexseq.conditions.seen"),
+        ("deseq2_featurecounts", "run_deseq2.r", "stringtie2",
+         "results/stringtie2/featureCounts/counts_gene.txt",
+         "deseq2.conditions.seen"),
+        ("dexseq_featurecounts", "run_dexseq.r", "stringtie2",
+         "results/stringtie2/featureCounts/counts_transcript.txt",
+         "dexseq.conditions.seen"),
     ):
-        sb = Sandbox(samples=["barcode01", "barcode02", "barcode03", "barcode04"],
+        sb = Sandbox(samples=samples4,
                      overrides={
                          "input": "test/fixtures/samplesheet_two_conditions.csv",
                          "protocol": "cDNA", "skip_fusion_analysis": True,
-                         "quantification_method": "bambu",
+                         "quantification_method": quant,
                      })
         try:
             sb.run_rule("samplesheet_check")
             counts = os.path.join(sb.root, count_rel)
             os.makedirs(os.path.dirname(counts), exist_ok=True)
-            open(counts, "w").write("id\tbarcode01\tbarcode02\tbarcode03\tbarcode04\nG1\t1\t2\t3\t4\n")
+            if quant == "stringtie2":
+                kind = "transcript" if "transcript" in count_rel else "gene"
+                open(counts, "w").write(featurecounts_counts_text(kind, samples4))
+            else:
+                open(counts, "w").write(
+                    "id\tbarcode01\tbarcode02\tbarcode03\tbarcode04\nG1\t1\t2\t3\t4\n")
             sb.reset_log()
             sb.run_rule(rule, env_extra={"STUB_REQUIRE_CONDITIONS": "1"})
             calls = [c for c in find_calls(sb, "Rscript")
-                     if c["argv"] and c["argv"][0].endswith("run_%s.r" % rule)]
-            check(len(calls) == 1, "%s did not call its Rscript once" % rule)
+                     if c["argv"] and c["argv"][0].endswith(r_script)]
+            check(len(calls) == 1, "%s did not call %s once" % (rule, r_script))
             check(len(calls[0]["argv"]) >= 4,
                   "%s Rscript call missing condition map argument: %r"
                   % (rule, calls[0]["argv"]))
+            check(calls[0]["argv"][1] == quant,
+                  "%s Rscript method mismatch: %r" % (rule, calls[0]["argv"]))
             seen_path = os.path.join(sb.root, seen_name)
             check(os.path.isfile(seen_path), "%s did not consume condition map" % rule)
             seen = read(seen_path) if os.path.isfile(seen_path) else ""
@@ -772,12 +841,246 @@ def test_rna_annotated_fixture_execution():
         sb.cleanup()
 
 
+# ---------------------------------------------------------------------------
+# Finding: featureCounts DE rules on real multi-sample path headers
+# ---------------------------------------------------------------------------
+def test_featurecounts_de_headers():
+    samples = ["barcode01", "barcode02", "barcode03", "barcode04"]
+    expected_conditions = [
+        "barcode01=control", "barcode02=control",
+        "barcode03=treated", "barcode04=treated",
+    ]
+    sb = Sandbox(samples=samples, overrides={
+        "protocol": "cDNA",
+        "reference": "test/fixtures/rna/mini_genome.fa",
+        "reference_name": "mini_genome.fa",
+        "gtf": "test/fixtures/rna/mini_annotation.gtf",
+        "gtf_base": "mini_annotation",
+        "input": "test/fixtures/samplesheet_two_conditions.csv",
+        "skip_fusion_analysis": True,
+        "skip_qc": True,
+        "quantification_method": "stringtie2",
+    })
+    try:
+        sb.env["STUB_QCAT_BARCODES"] = ",".join(samples)
+        sb.run_rule("samplesheet_check")
+        for rule in ("qcat", "fastq_stage", "samtools_faidx", "get_chrom_sizes",
+                     "gtf2bed", "minimap2_index", "minimap2_align",
+                     "samtools_view", "samtools_sort", "samtools_index",
+                     "stringtie2", "stringtie_merge"):
+            sb.run_rule(rule)
+        sb.reset_log()
+        sb.run_rule("subread_featurecounts")
+
+        fc = find_calls(sb, "featureCounts")
+        check(len(fc) == 2, "expected 2 featureCounts calls, got %d" % len(fc))
+        bam_args = ["results/minimap2/%s.sorted.bam" % b for b in samples]
+        gene_counts = os.path.join(
+            sb.root, "results/stringtie2/featureCounts/counts_gene.txt")
+        tx_counts = os.path.join(
+            sb.root, "results/stringtie2/featureCounts/counts_transcript.txt")
+        gene_header = read(gene_counts).splitlines()[1].split("\t")
+        tx_header = read(tx_counts).splitlines()[1].split("\t")
+        check(all(a in fc[0]["argv"] for a in bam_args),
+              "featureCounts BAM argv unexpected: %r" % fc[0]["argv"])
+        check(gene_header[-len(samples):] == bam_args,
+              "featureCounts gene stub header not from BAM argv: %r" % gene_header)
+        check(tx_header[-len(samples):] == bam_args,
+              "featureCounts transcript stub header not from BAM argv: %r" % tx_header)
+        check("gene_id" in tx_header,
+              "featureCounts transcript stub missing gene_id extra attribute")
+
+        cond_tsv = os.path.join(sb.root, "conditions.tsv")
+        proc = run_shell_cmd([
+            "bash", "scripts/sample_conditions.sh",
+            os.path.join(sb.root, "results/pipeline_info/samplesheet.valid.csv"),
+            cond_tsv,
+        ], sb.root)
+        check(proc.returncode == 0, "sample_conditions.sh failed: %s" % proc.stderr)
+
+        # Workflow rules both execute with the real featureCounts header in
+        # place and pass the condition map to Rscript.
+        for rule, r_script, counts_rel, seen_name in (
+            ("deseq2_featurecounts", "run_deseq2.r",
+             "results/stringtie2/featureCounts/counts_gene.txt",
+             "deseq2.conditions.seen"),
+            ("dexseq_featurecounts", "run_dexseq.r",
+             "results/stringtie2/featureCounts/counts_transcript.txt",
+             "dexseq.conditions.seen"),
+        ):
+            sb.reset_log()
+            sb.run_rule(rule, env_extra={"STUB_REQUIRE_CONDITIONS": "1"})
+            calls = [c for c in find_calls(sb, "Rscript")
+                     if c["argv"] and c["argv"][0].endswith(r_script)]
+            check(len(calls) == 1, "%s did not call %s once" % (rule, r_script))
+            check(calls and calls[0]["argv"][1] == "stringtie2",
+                  "%s Rscript method mismatch: %r"
+                  % (rule, calls[0]["argv"] if calls else None))
+            check(calls and calls[0]["argv"][2] == counts_rel,
+                  "%s Rscript counts path mismatch: %r"
+                  % (rule, calls[0]["argv"] if calls else None))
+            seen_path = os.path.join(sb.root, seen_name)
+            seen = read(seen_path) if os.path.isfile(seen_path) else ""
+            check("control" in seen and "treated" in seen,
+                  "%s condition map lacks conditions: %r" % (rule, seen))
+
+        rscript, _ = r_binaries()
+        if not rscript:
+            print("SKIP R featureCounts header integration (Rscript unavailable)")
+            return
+        rtmp = tempfile.mkdtemp(prefix="ns-fc-r-")
+        try:
+            lib = os.path.join(rtmp, "lib")
+            install_stub_library(lib)
+            base_env = {"STUB_R_EXPECTED_SAMPLES": ",".join(samples)}
+
+            # Execute the real R scripts on the actual stub-written
+            # featureCounts files (path headers, 4 samples, 2 conditions).
+            run_deseq = os.path.join(rtmp, "run_deseq")
+            os.makedirs(run_deseq)
+            seen_deseq = os.path.join(run_deseq, "conditions.seen")
+            env_deseq = dict(base_env, STUB_R_CONDITIONS_SEEN=seen_deseq)
+            p = run_r_script(
+                os.path.join(ROOT, "scripts", "run_deseq2.r"),
+                ["stringtie2", gene_counts, cond_tsv],
+                run_deseq, lib, env_extra=env_deseq,
+            )
+            check(p.returncode == 0,
+                  "run_deseq2.r failed on real featureCounts headers: %s"
+                  % p.stderr[-1500:])
+            out = os.path.join(run_deseq, "deseq2.results.txt")
+            check(os.path.isfile(out) and "log2FoldChange" in read(out),
+                  "run_deseq2.r produced no DESeq2 results")
+            seen_text = read(seen_deseq) if os.path.isfile(seen_deseq) else ""
+            check(seen_text.splitlines() == expected_conditions,
+                  "run_deseq2.r condition mapping wrong: %r" % seen_text)
+
+            run_dex = os.path.join(rtmp, "run_dex")
+            os.makedirs(run_dex)
+            seen_dex = os.path.join(run_dex, "conditions.seen")
+            env_dex = dict(base_env, STUB_R_CONDITIONS_SEEN=seen_dex)
+            p = run_r_script(
+                os.path.join(ROOT, "scripts", "run_dexseq.r"),
+                ["stringtie2", tx_counts, cond_tsv],
+                run_dex, lib, env_extra=env_dex,
+            )
+            check(p.returncode == 0,
+                  "run_dexseq.r failed on real featureCounts headers: %s"
+                  % p.stderr[-1500:])
+            out = os.path.join(run_dex, "dexseq.results.txt")
+            check(os.path.isfile(out) and "log2fold_treated_control" in read(out),
+                  "run_dexseq.r produced no DEXSeq results")
+            seen_text = read(seen_dex) if os.path.isfile(seen_dex) else ""
+            check(seen_text.splitlines() == expected_conditions,
+                  "run_dexseq.r condition mapping wrong: %r" % seen_text)
+
+            # Direct normalization probe + exact reproduction of the old
+            # split-on-dot parsing failure.
+            probe = os.path.join(rtmp, "probe.R")
+            open(probe, "w").write(
+                'source("%s")\n'
+                'source("%s")\n'
+                'norm <- normalize_count_sample_names(c('
+                '"results/minimap2/barcode01.sorted.bam", '
+                '"/abs/dir/barcode02.bam", "barcode03.sorted", '
+                '"barcode04", "sample.ctrl.sorted.bam"))\n'
+                'stopifnot(identical(norm, c("barcode01", "barcode02", '
+                '"barcode03", "barcode04", "sample.ctrl")))\n'
+                'raw <- c("results/minimap2/barcode01.sorted.bam", '
+                '"results/minimap2/barcode02.sorted.bam")\n'
+                'old <- unlist(lapply(strsplit(make.names(raw), "\\\\."), '
+                '"[[", 1))\n'
+                'stopifnot(identical(old, c("results", "results")))\n'
+                'msg <- tryCatch({ map_sample_conditions(old, "%s"); '
+                '"NO ERROR" }, error = function(e) conditionMessage(e))\n'
+                'stopifnot(grepl("No samplesheet condition row", msg))\n'
+                'cat("old header parsing fails closed\\n")\n'
+                % (os.path.join(ROOT, "scripts", "sample_conditions.R"),
+                   os.path.join(ROOT, "scripts", "count_matrix.R"), cond_tsv)
+            )
+            p = run_shell_cmd([rscript, probe], rtmp)
+            check(p.returncode == 0,
+                  "R header normalization/old-parse probe failed: %s" % p.stderr)
+
+            # Mutation: restore old split-on-dot header parsing in a scratch
+            # copy of count_matrix.R -> both R scripts must fail.
+            mut_scripts = os.path.join(rtmp, "mut_scripts")
+            shutil.copytree(os.path.join(ROOT, "scripts"), mut_scripts)
+            cm_path = os.path.join(mut_scripts, "count_matrix.R")
+            cm_text = read(cm_path)
+            old_block = (
+                '    x <- sub("^.*/", "", x)\n'
+                '    x <- sub("\\\\.(bam|cram|sam)$", "", x, ignore.case = TRUE)\n'
+                '    x <- sub("\\\\.sorted$", "", x, ignore.case = TRUE)\n'
+            )
+            mut_block = (
+                '    x <- make.names(x)\n'
+                '    x <- unlist(lapply(strsplit(x, "\\\\."), "[[", 1))\n'
+            )
+            mutated = cm_text.replace(old_block, mut_block)
+            check(mutated != cm_text,
+                  "count_matrix.R normalization block anchor missing")
+            open(cm_path, "w").write(mutated)
+            mut_run = os.path.join(rtmp, "mut_run")
+            os.makedirs(mut_run)
+            p = run_r_script(
+                os.path.join(mut_scripts, "run_deseq2.r"),
+                ["stringtie2", gene_counts, cond_tsv],
+                mut_run, lib, env_extra=env_deseq,
+            )
+            check(p.returncode != 0 and "results" in p.stderr,
+                  "old deseq2 header parsing mutation was not caught: %s"
+                  % p.stderr[-800:])
+            p = run_r_script(
+                os.path.join(mut_scripts, "run_dexseq.r"),
+                ["stringtie2", tx_counts, cond_tsv],
+                mut_run, lib, env_extra=env_dex,
+            )
+            check(p.returncode != 0 and "results" in p.stderr,
+                  "old dexseq header parsing mutation was not caught: %s"
+                  % p.stderr[-800:])
+
+            # Bambu-style headers still parse (regression guard).
+            bambu_gene = os.path.join(rtmp, "bambu_gene.txt")
+            open(bambu_gene, "w").write(
+                "GENEID\tbarcode01.sorted\tbarcode02.sorted\t"
+                "barcode03.sorted\tbarcode04.sorted\n"
+                "G1\t10\t12\t14\t16\nG2\t11\t13\t15\t17\n")
+            bambu_tx = os.path.join(rtmp, "bambu_tx.txt")
+            open(bambu_tx, "w").write(
+                "TXNAME\tGENEID\tbarcode01.sorted\tbarcode02.sorted\t"
+                "barcode03.sorted\tbarcode04.sorted\n"
+                "T1\tG1\t10\t12\t14\t16\nT2\tG1\t11\t13\t15\t17\n"
+                "T3\tG2\t12\t14\t16\t18\n")
+            bdir = os.path.join(rtmp, "bambu_run")
+            os.makedirs(bdir)
+            p = run_r_script(
+                os.path.join(ROOT, "scripts", "run_deseq2.r"),
+                ["bambu", bambu_gene, cond_tsv],
+                bdir, lib, env_extra=base_env,
+            )
+            check(p.returncode == 0,
+                  "run_deseq2.r bambu regression: %s" % p.stderr[-800:])
+            p = run_r_script(
+                os.path.join(ROOT, "scripts", "run_dexseq.r"),
+                ["bambu", bambu_tx, cond_tsv],
+                bdir, lib, env_extra=base_env,
+            )
+            check(p.returncode == 0,
+                  "run_dexseq.r bambu regression: %s" % p.stderr[-800:])
+        finally:
+            shutil.rmtree(rtmp, ignore_errors=True)
+    finally:
+        sb.cleanup()
+
+
 def main():
     tests = [
         test_skip_demultiplexing_plan,
         test_skip_demultiplexing_execution,
         test_configurable_barcodes,
         test_condition_metadata,
+        test_featurecounts_de_headers,
         test_minimap2_gtf_dependency,
         test_multiqc_skip_flags,
         test_rna_annotated_fixture_execution,

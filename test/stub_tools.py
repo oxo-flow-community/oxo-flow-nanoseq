@@ -478,8 +478,62 @@ def do_tool():
 
     elif TOOL == "featureCounts":
         out = flag_value(ARGS, ["-o"])
-        write_file(out, "Geneid\tChr\tStart\tEnd\tStrand\tLength\tbarcode01\nG1\tchr1\t1\t10\t+\t10\t10\n")
-        write_file(out + ".summary", "Status\tbarcode01\nAssigned\t10\n")
+        if not out:
+            sys.stderr.write("featureCounts stub: missing -o output\n")
+            return 2
+        extra = flag_value(ARGS, ["--extraAttributes"], "")
+        value_flags = {
+            "-a", "-o", "-t", "-g", "-T", "-F", "-s",
+            "--extraAttributes", "-Q", "--minOverlap", "--fracOverlap",
+        }
+        bam_args = []
+        i = 0
+        while i < len(ARGS):
+            arg = ARGS[i]
+            if arg in value_flags:
+                i += 2
+                continue
+            if arg.startswith("-") and arg != "-":
+                i += 1
+                continue
+            bam_args.append(arg)
+            i += 1
+        if not bam_args:
+            sys.stderr.write("featureCounts stub: expected at least one BAM input\n")
+            return 2
+        # Real featureCounts writes the BAM argv strings verbatim as the
+        # count-column headers (e.g. results/minimap2/barcode01.sorted.bam);
+        # model that instead of a hard-coded barcode column.
+        extra_cols = ["gene_id"] if "gene_id" in [e.strip() for e in extra.split(",")] else []
+        annotation = ["Geneid", "Chr", "Start", "End", "Strand", "Length"]
+        header = annotation + extra_cols + bam_args
+        gene_mode = flag_value(ARGS, ["-g"], "gene_id") != "transcript_id"
+        if gene_mode:
+            rows = [
+                ("G1", "chr1", "1", "100", "+", "100"),
+                ("G2", "chr1", "200", "300", "+", "100"),
+            ]
+        else:
+            rows = [
+                ("T1", "chr1", "1", "100", "+", "100", "G1"),
+                ("T2", "chr1", "101", "150", "+", "50", "G1"),
+                ("T3", "chr1", "200", "300", "+", "100", "G2"),
+            ]
+        lines = ["# Program:featureCounts v2.0.6; Command:featureCounts " + " ".join(ARGS)]
+        lines.append("\t".join(header))
+        for r_i, row in enumerate(rows):
+            values = list(row[:6])
+            if extra_cols and len(row) > 6:
+                values.append(row[6])
+            counts = [str(10 + r_i + 4 * j) for j in range(len(bam_args))]
+            lines.append("\t".join(values + counts))
+        write_file(out, "\n".join(lines) + "\n")
+        summary_lines = [
+            "\t".join(["Status"] + bam_args),
+            "\t".join(["Assigned"] + ["10"] * len(bam_args)),
+            "\t".join(["Unassigned_NoFeatures"] + ["0"] * len(bam_args)),
+        ]
+        write_file(out + ".summary", "\n".join(summary_lines) + "\n")
 
     elif TOOL == "nanopolish":
         sub = ARGS[0] if ARGS else ""

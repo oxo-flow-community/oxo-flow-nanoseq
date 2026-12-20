@@ -41,6 +41,7 @@ script_dir <- if (length(script_arg) > 0) {
     "scripts"
 }
 source(file.path(script_dir, "sample_conditions.R"))
+source(file.path(script_dir, "count_matrix.R"))
 
 ###################################################
 ###################################################
@@ -49,24 +50,19 @@ source(file.path(script_dir, "sample_conditions.R"))
 ###################################################
 
 if (transcriptquant == "stringtie2"){
-    count.matrix     <- data.frame(read.table(path,sep="\t",header=TRUE, skip = 1))
-    count.matrix$Chr <- count.matrix$Start <- count.matrix$End <- count.matrix$Length <- count.matrix$Strand <- NULL
-    colnames(count.matrix)[2:length(colnames(count.matrix))] <- unlist(lapply(strsplit(colnames(count.matrix)[2:length(colnames(count.matrix))],"\\."),"[[",1))
+    count.matrix <- read_featurecounts_transcript_counts(path)
+} else if (transcriptquant == "bambu"){
+    count.matrix <- read_bambu_transcript_counts(path)
+} else {
+    stop(sprintf("Unknown quantification method: %s", transcriptquant), call.=FALSE)
 }
-
-if (transcriptquant == "bambu"){
-    count.matrix           <- data.frame(read.table(path,sep="\t",header=T))
-    colnames(count.matrix) <- unlist(lapply(strsplit(colnames(count.matrix),"\\."),"[[",1))
-}
-colnames(count.matrix)[1] <- "feature_id"
-colnames(count.matrix)[2] <- "gene_id"
 
 ################################################
 ################################################
 ## READ IN SAMPLE INFORMATION (CONDITIONS)    ##
 ################################################
 ################################################
-sample_id <- colnames(count.matrix[,3:length(count.matrix)])
+sample_id <- colnames(count.matrix)[3:length(colnames(count.matrix))]
 if (length(sample_id) < 2) {
     stop("DEXSeq requires at least two sample columns in the count matrix", call.=FALSE)
 }
