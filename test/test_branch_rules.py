@@ -94,6 +94,7 @@ def test_default_path():
         check(len(out) >= 3, "samplesheet_check should emit header + sample rows: %r" % out)
 
         sb.run_rule("qcat")
+        sb.run_rule("fastq_stage")
         for b in ("barcode01", "barcode02"):
             p = os.path.join(sb.root, "results/qcat/fastq/%s.fastq.gz" % b)
             check(gz_text(p).count("\n") >= 4, "qcat gz fastq empty for " + b)
@@ -763,6 +764,7 @@ def test_quantification_branches():
         "skip_fusion_analysis": True,
     })
     try:
+        sb.run_rule("samplesheet_check")
         _seed_sorted_alignment(sb, gtf=True)
         calls = find_calls(sb, "minimap2")
         align = [c for c in calls if "-d" not in c["argv"]]
@@ -820,6 +822,7 @@ def test_quantification_branches():
         "skip_fusion_analysis": True,
     })
     try:
+        sb.run_rule("samplesheet_check")
         _seed_sorted_alignment(sb, gtf=True)
         sb.reset_log()
         sb.run_rule("stringtie2")
@@ -882,16 +885,23 @@ def test_quantification_branches():
 
 
 def test_modification_branches():
-    sb = Sandbox(overrides={
-        "protocol": "directRNA", "gtf": "test/fixtures/refs/mini.gtf",
-        "gtf_base": "mini", "nanopolish_fast5": "fast5",
-        "skip_modification_analysis": False, "skip_xpore": False,
-        "skip_m6anet": False, "skip_fusion_analysis": True,
-        "skip_quantification": True,
-    })
+    samples = ("barcode01", "barcode02", "barcode03", "barcode04")
+    sb = Sandbox(
+        samples=list(samples),
+        overrides={
+            "input": "test/fixtures/samplesheet_two_conditions.csv",
+            "protocol": "directRNA", "gtf": "test/fixtures/rna/mini_annotation.gtf",
+            "gtf_base": "mini", "nanopolish_fast5": "fast5",
+            "skip_modification_analysis": False, "skip_xpore": False,
+            "skip_m6anet": False, "skip_fusion_analysis": True,
+            "skip_quantification": True,
+        },
+    )
     try:
+        sb.env["STUB_QCAT_BARCODES"] = ",".join(samples)
         os.makedirs(os.path.join(sb.root, "fast5"))
         open(os.path.join(sb.root, "fast5", "read.fast5"), "wb").write(b"fast5")
+        sb.run_rule("samplesheet_check")
         _seed_sorted_alignment(sb, gtf=True)
         calls = find_calls(sb, "minimap2")
         align = [c for c in calls if "-d" not in c["argv"]]
@@ -901,14 +911,14 @@ def test_modification_branches():
 
         sb.reset_log()
         sb.run_rule("nanopolish_index_eventalign")
-        for b in ("barcode01", "barcode02"):
+        for b in samples:
             summary = os.path.join(sb.root, "results/rna_modifications/nanopolish/%s_summary.txt" % b)
             ev = os.path.join(sb.root, "results/rna_modifications/nanopolish/%s_eventalign.txt" % b)
             check(os.path.getsize(summary) > 0 and os.path.getsize(ev) > 0,
                   "nanopolish outputs missing for " + b)
         npc = find_calls(sb, "nanopolish")
-        check(sum(1 for c in npc if c["argv"][0] == "index") == 2
-              and sum(1 for c in npc if c["argv"][0] == "eventalign") == 2,
+        check(sum(1 for c in npc if c["argv"][0] == "index") == len(samples)
+              and sum(1 for c in npc if c["argv"][0] == "eventalign") == len(samples),
               "nanopolish index/eventalign calls missing: %r" % [c["argv"] for c in npc])
         check(all("--scale-events" in c["argv"] and "--signal-index" in c["argv"]
                   for c in npc if c["argv"][0] == "eventalign"),
@@ -921,7 +931,7 @@ def test_modification_branches():
         sb.run_rule("nanopolish_index_eventalign")
 
         sb.run_rule("xpore_dataprep")
-        for b in ("barcode01", "barcode02"):
+        for b in samples:
             d = os.path.join(sb.root, "results/rna_modifications/xpore/dataprep", b)
             check(os.path.isfile(os.path.join(d, "dataprep.json")),
                   "xpore dataprep missing for " + b)
@@ -937,8 +947,12 @@ def test_modification_branches():
         check(os.path.isfile(os.path.join(out_d, "diffmod.tsv")),
               "xpore diffmod output missing")
         seen = read(os.path.join(sb.root, "diffmod_config.seen"))
-        check("barcode01" in seen and "barcode02" in seen,
-              "xpore diffmod config missing samples: %r" % seen)
+        check("control:" in seen and "treated:" in seen,
+              "xpore diffmod config missing condition groups: %r" % seen)
+        check("barcode01:" not in seen and "barcode02:" not in seen,
+              "xpore diffmod config still uses barcode-only conditions: %r" % seen)
+        for b in samples:
+            check(b in seen, "xpore diffmod config missing sample %s: %r" % (b, seen))
         check("nanoseq" not in seen, "unexpected config noise")
         open(os.path.join(sb.root, "diffmod_config.yml"), "w").write("stale")
         sb.run_rule("xpore_diffmod", env_extra={"STUB_FAIL": "xpore:diffmod"},
@@ -949,7 +963,7 @@ def test_modification_branches():
         sb.run_rule("xpore_diffmod")
 
         sb.run_rule("m6anet_dataprep")
-        for b in ("barcode01", "barcode02"):
+        for b in samples:
             d = os.path.join(sb.root, "results/rna_modifications/m6anet/dataprep", b)
             check(os.path.isfile(os.path.join(d, "data.json")),
                   "m6anet dataprep missing for " + b)
@@ -960,7 +974,7 @@ def test_modification_branches():
         sb.run_rule("m6anet_dataprep")
 
         sb.run_rule("m6anet_inference")
-        for b in ("barcode01", "barcode02"):
+        for b in samples:
             d = os.path.join(sb.root, "results/rna_modifications/m6anet/inference",
                              "%s_results" % b)
             check(os.path.isfile(os.path.join(d, "results.json")),
@@ -973,7 +987,6 @@ def test_modification_branches():
         sb.run_rule("m6anet_inference")
     finally:
         sb.cleanup()
-
 
 def _dry_plan(sb, args):
     cmd = [sb.oxo, "dry-run", os.path.join(sb.root, "main.oxoflow"), "--json",
@@ -1071,6 +1084,14 @@ def test_plan_gating():
                     "sniffles", "cutesv"):
             check(_status(st, pfx) == "skip", "non-DNA protocol should skip " + pfx)
 
+        # Engine 0.37 dry-run preview treats optional="any" rules as
+        # runnable only when at least one input exists on disk; materialize
+        # the canonical qcat outputs so the user-supplied jaffal_ref branch
+        # is planned consistently across engine versions.
+        qdir = os.path.join(sb.root, "results/qcat/fastq")
+        os.makedirs(qdir, exist_ok=True)
+        for b in ("barcode01", "barcode02"):
+            open(os.path.join(qdir, b + ".fastq.gz"), "wb").write(b"stub")
         st, _ = _dry_plan(sb, ["--arg", "protocol=cDNA"])
         for pfx in ("bambu", "deseq2", "dexseq", "jaffal_ref",
                     "get_jaffal_ref", "bedtools_bamtobed", "ucsc_bed12tobigbed"):

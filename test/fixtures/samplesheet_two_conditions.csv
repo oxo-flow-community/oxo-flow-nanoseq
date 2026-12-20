@@ -1,0 +1,5 @@
+group,replicate,barcode,input_file,fasta,gtf
+control,1,01,test/fixtures/raw/sample.fastq.gz,test/fixtures/refs/genome.fa,
+control,2,02,test/fixtures/raw/sample.fastq.gz,test/fixtures/refs/genome.fa,
+treated,1,03,test/fixtures/raw/sample.fastq.gz,test/fixtures/refs/genome.fa,
+treated,2,04,test/fixtures/raw/sample.fastq.gz,test/fixtures/refs/genome.fa,

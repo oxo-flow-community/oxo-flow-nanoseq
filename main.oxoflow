@@ -71,6 +71,11 @@ qcat_detect_middle = false
 #    such barcode-only test reads; real adapter-containing reads keep false.
 qcat_simple = false
 skip_demultiplexing = false
+# -- Pre-split FASTQ fallback directory (used only when
+#    skip_demultiplexing=true and the samplesheet input_file cell is empty):
+#    fastq_stage looks for {sample}.fastq.gz/.fq.gz/.fastq/.fq here. The
+#    upstream-faithful source is the samplesheet input_file column.
+pre_split_fastq_dir = ""
 # -- Raw read cleaning (upstream default: off). Upstream downloads the
 #    lambda genome when --nanolyse_fasta is unset (GET_NANOLYSE_FASTA);
 #    the port ships it as a checked-in fixture. Output-only side branch:
@@ -194,10 +199,7 @@ conda = "envs/python.yaml"
 [[rules]]
 name = "qcat"
 input = ["{config.input_path}"]
-output = [
-    "{config.out_dir}/qcat/fastq/barcode01.fastq.gz",
-    "{config.out_dir}/qcat/fastq/barcode02.fastq.gz",
-]
+output = ["{config.out_dir}/qcat/fastq"]
 description = "Demultiplex the raw nanopore fastq with qcat"
 when = "!config.skip_demultiplexing"
 shell = """
@@ -241,6 +243,21 @@ qcat \\
 for f in {config.out_dir}/qcat/fastq/*.fastq; do
   if [ -e "$f" ]; then gzip -f "$f"; fi
 done
+## Validate at least one output and every configured sample's canonical
+## barcode file (the declared directory alone would accept an empty run or
+## a fake barcode set). Arbitrary kit barcodes remain supported.
+found=0
+for f in {config.out_dir}/qcat/fastq/*.fastq.gz; do
+    if [ -e "$f" ]; then found=1; break; fi
+done
+[ "$found" -eq 1 ] || { echo "qcat produced no .fastq.gz outputs" 1>&2; exit 1; }
+IFS=',' read -ra EXPECTED <<< "{config.samples_list}"
+for b in "${EXPECTED[@]}"; do
+    [ -n "$b" ] || continue
+    f="{config.out_dir}/qcat/fastq/$b.fastq.gz"
+    [ -s "$f" ] || { echo "qcat produced no non-empty fastq for configured sample $b" 1>&2; exit 1; }
+    gzip -t "$f" || { echo "qcat output is not valid gzip for configured sample $b" 1>&2; exit 1; }
+done
 """
 
 [rules.resources]
@@ -249,6 +266,51 @@ memory = "42G"
 
 [rules.environment]
 conda = "envs/qcat.yaml"
+
+# ---------------------------------------------------------------------------
+# 2b. Canonical per-barcode FASTQ input contract (upstream joins QCAT output
+#     or the samplesheet input_file onto samplesheet rows; oxo-flow has no
+#     channel join, so this rule either validates qcat's per-barcode files or
+#     stages pre-split samplesheet inputs when skip_demultiplexing=true).
+#     Its declared outputs are the canonical qcat/fastq/{sample}.fastq.gz
+#     paths consumed by every per-sample rule; this also makes
+#     skip_demultiplexing=true reach the full downstream plan.
+# ---------------------------------------------------------------------------
+[[rules]]
+name = "fastq_stage"
+input = ["{config.out_dir}/pipeline_info/samplesheet.valid.csv"]
+depends_on = ["qcat", "samplesheet_check"]
+output = ["{config.out_dir}/qcat/fastq/{sample}.fastq.gz"]
+description = "Validate qcat barcode outputs or stage pre-split samplesheet FASTQs"
+when = '!config.skip_demultiplexing || !config.skip_alignment || !config.skip_qc || config.run_nanolyse || (!config.skip_fusion_analysis && config.protocol != "DNA") || (!config.skip_modification_analysis && config.nanopolish_fast5 != "")'
+shell = """
+set -euo pipefail
+wd=$(pwd)
+out="$wd/{output[0]}"
+sheet="$wd/{config.out_dir}/pipeline_info/samplesheet.valid.csv"
+mkdir -p "$(dirname "$out")"
+if [ "{config.skip_demultiplexing}" = "true" ]; then
+    [ -s "$sheet" ] || { echo "fastq_stage: missing/empty validated samplesheet $sheet for {sample}" 1>&2; exit 1; }
+    rm -f "$out"
+    python3 "$wd/scripts/stage_presplit_fastq.py" \
+        --samplesheet "$sheet" \
+        --barcode "{sample}" \
+        --output "$out" \
+        --fallback-dir "{config.pre_split_fastq_dir}"
+    [ -s "$out" ] || { echo "fastq_stage: staged output missing for {sample}" 1>&2; exit 1; }
+    gzip -t "$out" || { rm -f "$out"; echo "fastq_stage: staged output is not valid gzip for {sample}" 1>&2; exit 1; }
+else
+    [ -s "$out" ] || { echo "fastq_stage: qcat output missing/empty for {sample}: $out" 1>&2; exit 1; }
+    gzip -t "$out" || { echo "fastq_stage: qcat output is not valid gzip for {sample}" 1>&2; exit 1; }
+fi
+"""
+
+[rules.resources]
+threads = 1
+memory = "4G"
+
+[rules.environment]
+conda = "envs/python.yaml"
 
 # ---------------------------------------------------------------------------
 # 3. NanoPlot QC (upstream: NANOPLOT, label process_low)
@@ -452,6 +514,7 @@ input = [
     "{config.reference}",
     "{config.out_dir}/genome/{config.reference_name}.sizes",
 ]
+depends_on = ["gtf2bed"]
 output = ["{config.out_dir}/minimap2/{config.reference_name}.mmi"]
 description = "Create a minimap2 index of the reference"
 when = '!config.skip_alignment && config.aligner == "minimap2"'
@@ -878,6 +941,11 @@ for f in {input}; do
     # absolute target: the link lives in $OUT, so a relative target
     # would resolve against $OUT and dangle (live: MultiQC found
     # nothing but broken links — 'No analysis results found')
+    ## skip_qc/skip_alignment skip the QC/stats producers; absent expanded
+    ## inputs must not become dangling symlinks in the MultiQC input dir.
+    if [ ! -e "$f" ]; then
+        continue
+    fi
     case "$f" in
         /*) src="$f" ;;
         *) src="$PWD/$f" ;;
@@ -1833,7 +1901,11 @@ conda = "envs/subread.yaml"
 
 [[rules]]
 name = "deseq2"
-input = ["{config.out_dir}/bambu/counts_gene.txt"]
+input = [
+    "{config.out_dir}/bambu/counts_gene.txt",
+    "{config.out_dir}/pipeline_info/samplesheet.valid.csv",
+]
+depends_on = ["samplesheet_check"]
 output = ["{config.out_dir}/bambu/deseq2/deseq2.results.txt"]
 description = "Differential gene expression with DESeq2 (bambu counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "bambu"'
@@ -1841,9 +1913,17 @@ shell = """
 set -euo pipefail
 out={config.out_dir}/bambu/deseq2/deseq2.results.txt
 rm -f deseq2.results.txt "$out"
-Rscript scripts/run_deseq2.r bambu {input[0]}
+sheet="{config.out_dir}/pipeline_info/samplesheet.valid.csv"
+[ -s "$sheet" ] || { echo "deseq2: missing/empty validated samplesheet $sheet" >&2; exit 1; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-deseq2-bambu-XXXXXX")
+cleanup_deseq2() { rm -rf -- "$scratch"; rm -f deseq2.results.txt; }
+trap cleanup_deseq2 EXIT
+bash scripts/sample_conditions.sh "$sheet" "$scratch/conditions.tsv"
+Rscript scripts/run_deseq2.r bambu "{input[0]}" "$scratch/conditions.tsv"
 [ -s deseq2.results.txt ] || { echo "DESeq2 (bambu) produced no results file" >&2; exit 1; }
 mv -f deseq2.results.txt "$out"
+trap - EXIT
+rm -rf -- "$scratch"
 """
 
 [rules.resources]
@@ -1855,7 +1935,11 @@ conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "deseq2_featurecounts"
-input = ["{config.out_dir}/stringtie2/featureCounts/counts_gene.txt"]
+input = [
+    "{config.out_dir}/stringtie2/featureCounts/counts_gene.txt",
+    "{config.out_dir}/pipeline_info/samplesheet.valid.csv",
+]
+depends_on = ["samplesheet_check"]
 output = ["{config.out_dir}/bambu/deseq2/deseq2.results.txt"]
 description = "Differential gene expression with DESeq2 (featureCounts counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "stringtie2"'
@@ -1863,9 +1947,17 @@ shell = """
 set -euo pipefail
 out={config.out_dir}/bambu/deseq2/deseq2.results.txt
 rm -f deseq2.results.txt "$out"
-Rscript scripts/run_deseq2.r stringtie2 {input[0]}
+sheet="{config.out_dir}/pipeline_info/samplesheet.valid.csv"
+[ -s "$sheet" ] || { echo "deseq2_featurecounts: missing/empty validated samplesheet $sheet" >&2; exit 1; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-deseq2_featurecounts-stringtie2-XXXXXX")
+cleanup_deseq2_featurecounts() { rm -rf -- "$scratch"; rm -f deseq2.results.txt; }
+trap cleanup_deseq2_featurecounts EXIT
+bash scripts/sample_conditions.sh "$sheet" "$scratch/conditions.tsv"
+Rscript scripts/run_deseq2.r stringtie2 "{input[0]}" "$scratch/conditions.tsv"
 [ -s deseq2.results.txt ] || { echo "DESeq2 (featureCounts) produced no results file" >&2; exit 1; }
 mv -f deseq2.results.txt "$out"
+trap - EXIT
+rm -rf -- "$scratch"
 """
 
 [rules.resources]
@@ -1877,7 +1969,11 @@ conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "dexseq"
-input = ["{config.out_dir}/bambu/counts_transcript.txt"]
+input = [
+    "{config.out_dir}/bambu/counts_transcript.txt",
+    "{config.out_dir}/pipeline_info/samplesheet.valid.csv",
+]
+depends_on = ["samplesheet_check"]
 output = ["{config.out_dir}/bambu/dexseq/dexseq.results.txt"]
 description = "Differential transcript usage with DEXSeq (bambu counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "bambu"'
@@ -1885,9 +1981,17 @@ shell = """
 set -euo pipefail
 out={config.out_dir}/bambu/dexseq/dexseq.results.txt
 rm -f dexseq.results.txt "$out"
-Rscript scripts/run_dexseq.r bambu {input[0]}
+sheet="{config.out_dir}/pipeline_info/samplesheet.valid.csv"
+[ -s "$sheet" ] || { echo "dexseq: missing/empty validated samplesheet $sheet" >&2; exit 1; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-dexseq-bambu-XXXXXX")
+cleanup_dexseq() { rm -rf -- "$scratch"; rm -f dexseq.results.txt; }
+trap cleanup_dexseq EXIT
+bash scripts/sample_conditions.sh "$sheet" "$scratch/conditions.tsv"
+Rscript scripts/run_dexseq.r bambu "{input[0]}" "$scratch/conditions.tsv"
 [ -s dexseq.results.txt ] || { echo "DEXSeq (bambu) produced no results file" >&2; exit 1; }
 mv -f dexseq.results.txt "$out"
+trap - EXIT
+rm -rf -- "$scratch"
 """
 
 [rules.resources]
@@ -1899,7 +2003,11 @@ conda = "envs/dexseq.yaml"
 
 [[rules]]
 name = "dexseq_featurecounts"
-input = ["{config.out_dir}/stringtie2/featureCounts/counts_transcript.txt"]
+input = [
+    "{config.out_dir}/stringtie2/featureCounts/counts_transcript.txt",
+    "{config.out_dir}/pipeline_info/samplesheet.valid.csv",
+]
+depends_on = ["samplesheet_check"]
 output = ["{config.out_dir}/bambu/dexseq/dexseq.results.txt"]
 description = "Differential transcript usage with DEXSeq (featureCounts counts)"
 when = 'config.protocol != "DNA" && !config.skip_quantification && !config.skip_differential_analysis && config.quantification_method == "stringtie2"'
@@ -1907,9 +2015,17 @@ shell = """
 set -euo pipefail
 out={config.out_dir}/bambu/dexseq/dexseq.results.txt
 rm -f dexseq.results.txt "$out"
-Rscript scripts/run_dexseq.r stringtie2 {input[0]}
+sheet="{config.out_dir}/pipeline_info/samplesheet.valid.csv"
+[ -s "$sheet" ] || { echo "dexseq_featurecounts: missing/empty validated samplesheet $sheet" >&2; exit 1; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-dexseq_featurecounts-stringtie2-XXXXXX")
+cleanup_dexseq_featurecounts() { rm -rf -- "$scratch"; rm -f dexseq.results.txt; }
+trap cleanup_dexseq_featurecounts EXIT
+bash scripts/sample_conditions.sh "$sheet" "$scratch/conditions.tsv"
+Rscript scripts/run_dexseq.r stringtie2 "{input[0]}" "$scratch/conditions.tsv"
 [ -s dexseq.results.txt ] || { echo "DEXSeq (featureCounts) produced no results file" >&2; exit 1; }
 mv -f dexseq.results.txt "$out"
+trap - EXIT
+rm -rf -- "$scratch"
 """
 
 [rules.resources]
@@ -2003,25 +2119,37 @@ conda = "envs/xpore.yaml"
 
 [[rules]]
 name = "xpore_diffmod"
-input = []
+input = ["{config.out_dir}/pipeline_info/samplesheet.valid.csv"]
 expand_inputs = [
     { pattern = "{config.out_dir}/rna_modifications/xpore/dataprep/{sample}", variables = { sample = "config.samples_list" } },
 ]
 output = ["{config.out_dir}/rna_modifications/xpore/diffmod/diffmod_outputs"]
 description = "Differential modification analysis with xPore"
 when = 'config.protocol == "directRNA" && !config.skip_modification_analysis && !config.skip_xpore && config.nanopolish_fast5 != ""'
-depends_on = ["xpore_dataprep"]
+depends_on = ["xpore_dataprep", "samplesheet_check"]
 shell = """
 set -euo pipefail
 outdir={config.out_dir}/rna_modifications/xpore/diffmod
 out="$outdir/diffmod_outputs"
+sheet="$PWD/{config.out_dir}/pipeline_info/samplesheet.valid.csv"
 rm -rf "$out" diffmod_outputs diffmod_config.yml
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxo-nanoseq-xpore-diffmod-XXXXXX")
 cleanup_diffmod() {
-    rm -rf diffmod_outputs
+    rm -rf -- "$scratch" diffmod_outputs
     rm -f diffmod_config.yml
 }
 trap cleanup_diffmod EXIT
-IFS=' ' read -ra DIRS <<< "{input}"
+[ -s "$sheet" ] || { echo "xpore_diffmod: missing/empty validated samplesheet $sheet" >&2; exit 1; }
+DIRS=()
+for f in {input}; do
+    case "$f" in
+        */pipeline_info/samplesheet.valid.csv) continue ;;
+    esac
+    [ -d "$f" ] || { echo "xpore_diffmod: missing dataprep directory $f" >&2; exit 1; }
+    DIRS+=("$f")
+done
+[ "${#DIRS[@]}" -gt 0 ] || { echo "xpore_diffmod: no dataprep directories" >&2; exit 1; }
+bash scripts/sample_conditions.sh "$sheet" "$scratch/conditions.tsv"
 ARGS=()
 for d in "${DIRS[@]}"; do
     ARGS+=("$d,$(basename "$d")")
@@ -2029,13 +2157,14 @@ done
 ## upstream: `xpore diffmod --config $workflow.workDir/*/*/diffmod_config.yml`;
 ## the port runs create_yml.py and xpore diffmod in the same workdir, so the
 ## config path is the local file (the upstream glob is a workdir workaround)
-python3 scripts/create_yml.py diffmod_config.yml "${ARGS[@]}"
+python3 scripts/create_yml.py --conditions "$scratch/conditions.tsv" diffmod_config.yml "${ARGS[@]}"
 xpore diffmod --config diffmod_config.yml --n_processes {threads}
 [ -d diffmod_outputs ] || { echo "xpore diffmod produced no diffmod_outputs directory" >&2; exit 1; }
 mkdir -p "$outdir"
 mv -f diffmod_outputs "$out"
 trap - EXIT
 rm -f diffmod_config.yml
+rm -rf -- "$scratch"
 """
 
 [rules.resources]

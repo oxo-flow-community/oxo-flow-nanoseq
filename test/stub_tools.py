@@ -199,6 +199,10 @@ def do_tool():
     elif TOOL == "minimap2":
         idx = flag_value(ARGS, ["-d"])
         if idx:
+            junc = flag_value(ARGS, ["--junc-bed"])
+            if junc and (not os.path.isfile(junc) or os.path.getsize(junc) == 0):
+                sys.stderr.write("minimap2 index stub: missing/empty --junc-bed %s\n" % junc)
+                return 8
             write_file(idx, b"MMI\n#ref=genome.fa\n")
         else:
             sys.stdout.write("@HD\tVN:1.6\tSO:unsorted\n")
@@ -437,14 +441,34 @@ def do_tool():
 
     elif TOOL == "Rscript":
         script = ARGS[0] if ARGS else ""
+        def bam_sample_names():
+            names = []
+            for arg in ARGS:
+                base = os.path.basename(arg)
+                for suffix in (".sorted.bam", ".bam"):
+                    if base.endswith(suffix):
+                        names.append(base[:-len(suffix)])
+                        break
+            return names or ["barcode01"]
         if script.endswith("run_bambu.r"):
-            write_file("counts_gene.txt", "gene\tbarcode01\nG1\t10\n")
-            write_file("counts_transcript.txt", "tx\tbarcode01\nT1\t10\n")
+            samples = bam_sample_names()
+            header = "\t".join(samples)
+            write_file("counts_gene.txt", "gene\t%s\nG1\t%s\n" % (header, "\t".join(["10"] * len(samples))))
+            write_file("counts_transcript.txt", "tx\t%s\nT1\t%s\n" % (header, "\t".join(["10"] * len(samples))))
             write_file("extended_annotations.gtf", "chr1\tsrc\ttranscript\t1\t10\t.\t+\t.\tgene_id \"G1\";\n")
-        elif script.endswith("run_deseq2.r"):
-            write_file("deseq2.results.txt", "gene\tlog2FoldChange\nG1\t1.5\n")
-        elif script.endswith("run_dexseq.r"):
-            write_file("dexseq.results.txt", "tx\tpadj\nT1\t0.01\n")
+        elif script.endswith("run_deseq2.r") or script.endswith("run_dexseq.r"):
+            if os.environ.get("STUB_REQUIRE_CONDITIONS") == "1":
+                if len(ARGS) < 4 or not os.path.isfile(ARGS[3]):
+                    sys.stderr.write("%s stub: missing condition map argument\n" % script)
+                    return 4
+            seen_name = "deseq2.conditions.seen" if script.endswith("run_deseq2.r") else "dexseq.conditions.seen"
+            if len(ARGS) >= 4 and os.path.isfile(ARGS[3]):
+                with open(ARGS[3], "r") as fh:
+                    write_file(seen_name, fh.read())
+            if script.endswith("run_deseq2.r"):
+                write_file("deseq2.results.txt", "gene\tlog2FoldChange\nG1\t1.5\n")
+            else:
+                write_file("dexseq.results.txt", "tx\tpadj\nT1\t0.01\n")
         else:
             return 3
 

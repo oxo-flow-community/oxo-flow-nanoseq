@@ -65,8 +65,11 @@ cd oxo-flow-nanoseq
   - a genome FASTA (`reference` config key, e.g. `reference=/path/genome.fa`)
     — required for alignment, indexing and coverage tracks;
   - a samplesheet CSV (`input` config key) listing your samples;
-  - the raw nanopore FASTQ to demultiplex (`input_path` config key; skip it
-    with `skip_demultiplexing=true` if your reads are already split);
+  - the raw nanopore FASTQ to demultiplex (`input_path` config key; with
+    `skip_demultiplexing=true` provide per-sample pre-split reads in the
+    samplesheet `input_file` column, or set `pre_split_fastq_dir` as the
+    `{barcode}.fastq[.gz]` fallback directory — `fastq_stage` stages them at
+    the canonical `results/qcat/fastq/{barcode}.fastq.gz` paths);
   - a GTF annotation (`gtf` + `gtf_base` config keys) — optional, only
     needed for the `cDNA`/`directRNA` junction-bed path.
 - **Compute** — the largest rule (minimap2 index) requests 12 CPUs and
@@ -255,8 +258,8 @@ retained verbatim in [LICENSE.upstream](LICENSE.upstream).
 
 ## Fidelity
 
-Port scope: the **complete nf-core/nanoseq 3.1.0 rule graph** — 54 oxo-flow
-rules (18 default-path + 36 gated). The first table covers the
+Port scope: the **complete nf-core/nanoseq 3.1.0 rule graph** — 55 oxo-flow
+rules (19 default-path + 36 gated). The first table covers the
 **default-parameters main execution path** (`protocol = DNA`, demultiplexing
 on (`barcode_kit = Auto`, qcat), minimap2 aligner, default skip flags); the
 second covers every **gated branch** (off by default, upstream gates
@@ -266,7 +269,8 @@ mirror the upstream modules byte-for-byte under each branch's parameters.
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | SAMPLESHEET_CHECK | `samplesheet_check` | python 3.8.3 | identical command (`check_samplesheet.py`, `not_changed` path arg) |
-| QCAT | `qcat` | qcat 1.1.0 | identical command (`-f`, `-b`, `--kit`, `--min-score`, zcat preamble, gzip); runs once on `input_path`. Defaults match upstream (`barcode_kit = "Auto"`, `qcat_simple = false` → no `--simple`, adapter-aware EPI2ME model). The shipped barcode-only fixture passes the test-only `--simple` via `test/fixtures/fixture.args` (`--arg barcode_kit=RBK001 --arg qcat_simple=true`; upstream has no `--simple`) because the adapter-aware model scores its reads below `--min-score`. Declared outputs are the ported barcode set `barcode01/02` (upstream emits `fastq/*.fastq.gz` dynamically) |
+| QCAT | `qcat` | qcat 1.1.0 | identical command (`-f`, `-b`, `--kit`, `--min-score`, zcat preamble, gzip); runs once on `input_path`. Defaults match upstream (`barcode_kit = "Auto"`, `qcat_simple = false` → no `--simple`, adapter-aware EPI2ME model). The shipped barcode-only fixture passes the test-only `--simple` via `test/fixtures/fixture.args` (`--arg barcode_kit=RBK001 --arg qcat_simple=true`; upstream has no `--simple`) because the adapter-aware model scores its reads below `--min-score`. Declares the `results/qcat/fastq` directory (any kit barcode names) and validates that every configured sample's `.fastq.gz` exists and is valid gzip; `fastq_stage` below declares the per-sample files |
+| FASTQ_STAGE (pre-split input / qcat validation) | `fastq_stage` | python 3.8.3 (`scripts/stage_presplit_fastq.py`) | per-sample canonical `results/qcat/fastq/{sample}.fastq.gz` contract. When `skip_demultiplexing=false` it validates qcat's per-barcode output (non-empty valid gzip); when `skip_demultiplexing=true` it stages the samplesheet `input_file` (absolute or relative) or `pre_split_fastq_dir` fallback into the canonical path atomically. Being the declared producer keeps the full downstream plan reachable with pre-split reads |
 | NANOPLOT | `nanoplot` | NanoPlot 1.41.0 | identical command (`-t N --fastq`); upstream publishes all samples' fixed-named `NanoPlot-report.html` into one dir (silently clobbering) — the port isolates each sample in `nanoplot/<barcode>/` |
 | FASTQC | `fastqc` | fastqc 0.11.9 | identical command incl. the symlink-rename preamble; per-sample `<barcode>_fastqc.{html,zip}` |
 | GET_CHROM_SIZES | `get_chrom_sizes` | samtools 1.13 | identical (`samtools faidx` + `cut -f 1,2`); upstream conda pin says samtools=1.10, container is 1.13 — port pins the container tag |
@@ -321,11 +325,11 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | STRINGTIE2 | `stringtie2` | stringtie 2.1.4 | `quantification_method == "stringtie2"`; `-L -G <gtf> -o <s>.stringtie.gtf` |
 | STRINGTIE_MERGE | `stringtie_merge` | stringtie 2.2.1 | same gate; gathers per-sample assemblies, `-G` reference GTF conditional preserved |
 | SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | same gate; gene counts (`-f -g gene_id -t exon`) + transcript counts (`-F GTF -g transcript_id -t transcript --extraAttributes gene_id`), `-L -O --primary --fraction` |
-| DESEQ2 | `deseq2` (bambu counts) / `deseq2_featurecounts` (featureCounts counts) | mulled-v2-8849acf3… (bioconductor-deseq2) | `!skip_differential_analysis`; mutually exclusive on `quantification_method`; upstream `bin/run_deseq2.r` verbatim; results under `results/bambu/deseq2/` (upstream publishDir quirk kept) |
-| DEXSEQ | `dexseq` (bambu counts) / `dexseq_featurecounts` (featureCounts counts) | docker.io/yuukiiwa/nanoseq:dexseq | same gates; upstream `bin/run_dexseq.r` verbatim |
+| DESEQ2 | `deseq2` (bambu counts) / `deseq2_featurecounts` (featureCounts counts) | mulled-v2-8849acf3… (bioconductor-deseq2) | `!skip_differential_analysis`; mutually exclusive on `quantification_method`; uses the validated samplesheet condition map (`scripts/sample_conditions.sh` → `run_deseq2.r` design `~ condition`) instead of barcode-as-condition; results under `results/bambu/deseq2/` (upstream publishDir quirk kept) |
+| DEXSEQ | `dexseq` (bambu counts) / `dexseq_featurecounts` (featureCounts counts) | docker.io/yuukiiwa/nanoseq:dexseq | same gates; same samplesheet condition map; `n_samp_gene`/`n_samp_feature` use the minimum replicates per condition rather than `n_samples/2`; `run_dexseq.r` consumes the generated condition map |
 | NANOPOLISH_INDEX_EVENTALIGN | `nanopolish_index_eventalign` | nanopolish 0.13.2 | `protocol == directRNA && !skip_modification_analysis && nanopolish_fast5 != ""`; `nanopolish index -d <fast5>` + `eventalign --scale-events --signal-index` (see Deviations for the fast5 gate guard) |
 | XPORE_DATAPREP | `xpore_dataprep` | xpore 2.1 | `!skip_xpore` (same branch gate); `--genome --gtf_or_gff --transcript_fasta` |
-| XPORE_DIFFMOD | `xpore_diffmod` | xpore 2.1 | same gate; upstream `bin/create_yml.py` verbatim; depends_on dataprep dir |
+| XPORE_DIFFMOD | `xpore_diffmod` | xpore 2.1 | same gate; `create_yml.py --conditions <map>` maps barcode basenames to samplesheet conditions/replicates (requires ≥2 conditions) instead of using barcodes as conditions; depends_on dataprep dirs + samplesheet_check |
 | M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (image tag 1.0 has no bioconda build) | `!skip_m6anet` (same branch gate) |
 | M6ANET_INFERENCE | `m6anet_inference` | m6anet 2.0.2 (same deviation) | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
 | BAM_RENAME | `bam_rename` | sed 4.7.0 (shell-only container) | `skip_alignment && sample_bams != ""`; fans out per sample from `samples_list`, pairs each barcode with its `sample_bams` entry (sorted `samples_list` order, count/missing/empty checks), links absolute targets unconditionally so reruns with a changed list replace stale/broken links; declared outputs are `{config.out_dir}/minimap2/{sample}.bam` |
@@ -432,6 +436,30 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
     and validate non-empty outputs / clear failures. These guards are
     covered by executable branch tests (`test/test_branch_rules.py`).
 
+15. **Differential/modification condition metadata**: upstream
+    `run_deseq2.r`/`run_dexseq.r`/`create_yml.py` infer conditions from sample
+    names, but this port's per-sample identity is the barcode. The port
+    derives `barcode -> condition/replicate` from the validated samplesheet
+    (`scripts/sample_conditions.sh`, shared R reader
+    `scripts/sample_conditions.R`) and passes the map to DESeq2, DEXSeq and
+    xPore; analyses require at least two conditions and DEXSeq's minimum
+    replicate filters use the smallest condition size. This prevents every
+    barcode from becoming its own condition (the former barcode-only regex).
+16. **Pre-split input and configurable barcodes**: `qcat` declares the
+    `results/qcat/fastq` directory (arbitrary kit barcodes) and validates the
+    configured sample set; the per-sample `fastq_stage` rule declares the
+    canonical files, validates qcat output, or stages samplesheet
+    `input_file`/`pre_split_fastq_dir` reads when `skip_demultiplexing=true`.
+17. **minimap2 index ordering and MultiQC skip flags**: `minimap2_index` now
+    declares `depends_on = ["gtf2bed"]` (same ordering as `minimap2_align`) so
+    the optional `--junc-bed` exists before an RNA index starts. MultiQC's
+    input staging skips absent QC/alignment paths instead of creating dangling
+    symlinks when `skip_qc`/`skip_alignment` disables their producers.
+18. **Offline RNA annotation fixture**: `test/fixtures/rna/mini_genome.fa` +
+    `mini_annotation.gtf` (with the two-condition samplesheet fixture) drive
+    executed cDNA/directRNA branch tests with stubbed tools; they do not
+    replace a real-tool full run (see Test).
+
 ## Test
 
 ```bash
@@ -444,7 +472,8 @@ inventory, structural env pin/closure checks, helper hardening guards), then
 `test/test_pepper_wrapper.py` (fake-tool wrapper tests covering success,
 rerun failure injection with stale outputs, shell-metacharacter rejection and
 clear R10 failure), then `test/test_pepper_setup.py`, then
-`test/test_branch_rules.py` (described below), then `validate` + `lint` +
+`test/test_branch_rules.py` (described below), then
+`test/test_audit_g2.py` (G2 audit regressions), then `validate` + `lint` +
 `dry-run` plan checks with both the default config and
 `test/fixtures/fixture.args`, plus expanded-command checks — the same gate CI
 runs on every push.
@@ -453,7 +482,7 @@ runs on every push.
 
 `test/test_branch_rules.py` renders every rule's **real expanded shell** from
 `main.oxoflow` with engine `debug` (per-scenario config overrides), then
-executes all **54/54 rules** in isolated sandboxes with deterministic
+executes all **55/55 rules** in isolated sandboxes with deterministic
 boundary stubs (`test/stub_tools.py` on PATH). Every gated branch is enabled
 and run: default DNA path, graphmap2, genomic BigBed/BigWig, `samtools_sort_index`,
 medaka, DeepVariant (VCF + gVCF), PEPPER-Margin-DeepVariant (`-g` off/on),
@@ -476,10 +505,10 @@ and are not part of the stubbed pass count.
 
 Audit-B validation run (2026-12-18):
 - Local (macOS arm64, oxo-flow 0.36.1): `bash test/run.sh` PASS — offline
-  checks, PEPPER wrapper/setup tests, 54/54 rule shells executed with
+  checks, PEPPER wrapper/setup tests, 55/55 rule shells executed with
   boundary stubs + all plan gates, validate/lint/dry-run.
 - Bench host csu-bioinfo (`hpc-login01`, oxo-flow `0.36.1+b6702d36`):
-  `bash test/run.sh` PASS with the same 54/54 stub-executed coverage and plan
+  `bash test/run.sh` PASS with the same 55/55 stub-executed coverage and plan
   gates. `OXO=$HOME/oxo-bench/engine/oxo-flow python3 test/test_real_tools.py`
   PASS (real pinned envs, no env builds): bcftools 1.16 + tabix 1.11/1.25 on
   Sniffles/cuteSV sort (BGZF, numeric POS sorted `10,30`, `tabix -f`
@@ -559,7 +588,7 @@ live-covered.
 | call_variants (medaka chain) | ✅ live-verified | medaka 1.4.4 runs to completion (`--samples barcode01`; see degeneracy note) |
 | structural_variant_caller (sniffles/cutesv) | ✅ live-verified | SV chain on barcode01 |
 | nanolyse branch | ✅ live-verified | checked-in lambda fixture replaces the upstream download |
-| cDNA/directRNA quantification (bambu/stringtie2) | ⚠️ tool-execution verified | bambu/stringtie2 execute with the checked-in `mini.gtf`; the 60-read fixture's reads align to the `real_read_*` contigs, not the annotated chr1 region, so bambu's read filtering legitimately fails on zero-overlap data — a follow-up fixture (reads over the annotated transcripts) would close this to full PASS |
+| cDNA/directRNA quantification (bambu/stringtie2) | ⚠️ tool-execution verified | bambu/stringtie2 execute with the checked-in `mini.gtf`; the 60-read fixture's reads align to the `real_read_*` contigs, not the annotated chr1 region, so bambu's read filtering legitimately fails on zero-overlap data. A dedicated annotated-transcript fixture (`test/fixtures/rna/mini_genome.fa` + `mini_annotation.gtf`) now drives executed offline branch shells with deterministic stubs; a real-tool full RNA run on reads overlapping those transcripts remains the live boundary |
 
 Mini-fixture note: the 60-read fixture carries 30 reads each for barcode01
 and barcode02; variant/SV live checks still use `--samples barcode01`. Real
