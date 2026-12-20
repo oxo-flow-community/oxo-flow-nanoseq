@@ -163,6 +163,11 @@ class Sandbox(object):
         fixtures_src = os.path.join(ROOT, "test", "fixtures")
         fixtures_dst = os.path.join(self.root, "test", "fixtures")
         shutil.copytree(fixtures_src, fixtures_dst)
+        # Engine 0.37+ dry-run validates declared conda specs exist; expose
+        # the repository envs/ directory in the sandbox without copying it.
+        envs_dst = os.path.join(self.root, "envs")
+        if not os.path.lexists(envs_dst):
+            os.symlink(os.path.join(ROOT, "envs"), envs_dst)
         text = open(os.path.join(ROOT, "main.oxoflow")).read()
         text = apply_overrides(text, self.overrides, self.samples)
         with open(os.path.join(self.root, "main.oxoflow"), "w") as fh:

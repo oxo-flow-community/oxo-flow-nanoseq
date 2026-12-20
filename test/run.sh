@@ -33,8 +33,11 @@ python3 test/test_pepper_wrapper.py
 echo "==> PEPPER installer pin/cache/extraction helper tests"
 python3 test/test_pepper_setup.py
 
-echo "==> executable branch tests (all 54 rules, stubbed boundaries + engine plan gates)"
+echo "==> executable branch tests (all 55 rules, stubbed boundaries + engine plan gates)"
 OXO="$OXO" python3 test/test_branch_rules.py
+
+echo "==> G2 scientific-audit regression tests (condition metadata, skip_demux staging, barcodes, MultiQC, RNA fixture)"
+OXO="$OXO" python3 -B test/test_audit_g2.py
 
 echo "==> validate"
 "$OXO" validate main.oxoflow

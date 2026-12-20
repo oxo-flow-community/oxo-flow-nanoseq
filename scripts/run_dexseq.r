@@ -27,11 +27,21 @@ library(stageR)
 ################################################
 
 args = commandArgs(trailingOnly=TRUE)
-if (length(args) < 2) {
-    stop("Please input the directory with the transcript level featureCounts results and the sample information file", call.=FALSE)
+if (length(args) < 3) {
+    stop("Usage: run_dexseq.r <bambu|stringtie2> <transcript_counts_file> <condition_map_tsv>", call.=FALSE)
 }
 transcriptquant <- args[1]
 path            <- args[2]
+condition_map_path <- args[3]
+
+script_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+script_dir <- if (length(script_arg) > 0) {
+    dirname(normalizePath(sub("^--file=", "", script_arg[[1]])))
+} else {
+    "scripts"
+}
+source(file.path(script_dir, "sample_conditions.R"))
+source(file.path(script_dir, "count_matrix.R"))
 
 ###################################################
 ###################################################
@@ -40,26 +50,30 @@ path            <- args[2]
 ###################################################
 
 if (transcriptquant == "stringtie2"){
-    count.matrix     <- data.frame(read.table(path,sep="\t",header=TRUE, skip = 1))
-    count.matrix$Chr <- count.matrix$Start <- count.matrix$End <- count.matrix$Length <- count.matrix$Strand <- NULL
-    colnames(count.matrix)[2:length(colnames(count.matrix))] <- unlist(lapply(strsplit(colnames(count.matrix)[2:length(colnames(count.matrix))],"\\."),"[[",1))
+    count.matrix <- read_featurecounts_transcript_counts(path)
+} else if (transcriptquant == "bambu"){
+    count.matrix <- read_bambu_transcript_counts(path)
+} else {
+    stop(sprintf("Unknown quantification method: %s", transcriptquant), call.=FALSE)
 }
-
-if (transcriptquant == "bambu"){
-    count.matrix           <- data.frame(read.table(path,sep="\t",header=T))
-    colnames(count.matrix) <- unlist(lapply(strsplit(colnames(count.matrix),"\\."),"[[",1))
-}
-colnames(count.matrix)[1] <- "feature_id"
-colnames(count.matrix)[2] <- "gene_id"
 
 ################################################
 ################################################
 ## READ IN SAMPLE INFORMATION (CONDITIONS)    ##
 ################################################
 ################################################
-sample_id <- colnames(count.matrix[,3:length(count.matrix)])
-condition <- sub("(^[^-]+)_.*", "\\1", sample_id)
-sampleinfo<-data.frame(sample_id, condition)
+sample_id <- colnames(count.matrix)[3:length(colnames(count.matrix))]
+if (length(sample_id) < 2) {
+    stop("DEXSeq requires at least two sample columns in the count matrix", call.=FALSE)
+}
+sampinfo <- map_sample_conditions(sample_id, condition_map_path)
+sampleinfo <- data.frame(
+    sample_id = sampinfo$sample_id,
+    condition = sampinfo$condition,
+    replicate = sampinfo$replicate,
+    row.names = sampinfo$sample_id,
+    stringsAsFactors = FALSE
+)
 condition_names         <- sampleinfo[!duplicated(sampleinfo$condition),]$condition
 lgcolName               <- "log2fold"
 for (i in length(condition_names):1){
@@ -78,8 +92,9 @@ d <- dmDSdata(counts=count.matrix, samples=sampleinfo)
 # include genes expressed in minimal min_samps_gene_expr samples with min_gene_expr
 # include transcripts expressed in min_samps_feature_expr samples with min_feature_expr;
 # include transcripts expressed in min_samps_feature_prop samples with min_feature_prop;
-n_samp_gene <- length(sampleinfo$sample_id)/2
-n_samp_feature <- length(sampleinfo$sample_id)/2
+reps_per_condition <- table(sampleinfo$condition)
+n_samp_gene <- as.integer(min(reps_per_condition))
+n_samp_feature <- n_samp_gene
 min_count_gene <- 5
 min_count_feature <- 5
 dFilter <- dmFilter(d,

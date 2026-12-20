@@ -27,10 +27,13 @@ it from the upstream repository at the ported commit
 (Apache-2.0 §4(d): attribution notices from the Source form must be
 retained.)
 
-Additional upstream files copied verbatim into this repository
+Additional upstream files copied or adapted into this repository
 (check_samplesheet.py, bin/gtf2bed, assets/multiqc_config.yml, the
 dumpsoftwareversions.py template, and the scripts/ helpers
 create_yml.py, run_bambu.r, run_deseq2.r, run_dexseq.r — the last three
 under the name run_<tool> in upstream bin/) are MIT-licensed by their
-respective authors as part of nf-core/nanoseq.
+respective authors as part of nf-core/nanoseq. The condition-metadata
+mapping fixes in create_yml.py and run_deseq2.r/run_dexseq.r (plus the
+new sample_conditions helpers) are oxo-flow-community adaptations of
+those MIT-licensed helpers.
 ---------------------------------------------------------------------

@@ -427,6 +427,69 @@ def main():
     for needle in ("--output-type z", "output-only", "test_branch_rules.py"):
         check(needle in readme, "README must document audit-B fix %r" % needle)
 
+    # 10. G2 scientific-audit fixes: skip-demux staging, barcode domain,
+    # condition metadata for DESeq2/DEXSeq/xPore, minimap2 ordering,
+    # MultiQC skip flags, and the annotated-transcript RNA fixture.
+    fs = rules.get("fastq_stage", "")
+    for needle in ("stage_presplit_fastq.py", "samplesheet.valid.csv",
+                   "skip_demultiplexing", "output[0]"):
+        check(needle in fs, "fastq_stage missing G2 guard %r" % needle)
+    check(re.search(r'(?ms)name = "qcat".*?output = \["\{config\.out_dir\}/qcat/fastq"\]',
+                    wf_text) is not None,
+          "qcat must declare the qcat/fastq directory (arbitrary barcode kits)")
+    qc = rules.get("qcat", "")
+    for needle in ("gzip -t", "qcat produced no .fastq.gz outputs"):
+        check(needle in qc, "qcat missing output validation %r" % needle)
+    check("barcode01.fastq.gz" not in qc and "barcode02.fastq.gz" not in qc,
+          "qcat shell still hard-codes barcode01/02")
+    check(re.search(r'(?ms)name = "minimap2_index".*?depends_on = \["gtf2bed"\]',
+                    wf_text) is not None,
+          "minimap2_index must depend_on gtf2bed for --junc-bed ordering")
+    for rule in ("deseq2", "deseq2_featurecounts", "dexseq", "dexseq_featurecounts"):
+        sh = rules.get(rule, "")
+        for needle in ("sample_conditions.sh", "conditions.tsv", "samplesheet.valid.csv"):
+            check(needle in sh, "rule %s missing condition map guard %r" % (rule, needle))
+    for rel, needles in (
+        ("scripts/run_deseq2.r", ("map_sample_conditions", "design = ~ condition")),
+        ("scripts/run_dexseq.r", ("map_sample_conditions", "min(reps_per_condition)")),
+    ):
+        text = read(os.path.join(ROOT, rel))
+        for needle in needles:
+            check(needle in text, "%s missing G2 condition mapping %r" % (rel, needle))
+        check('sub("(^[^-]+)_.*"' not in text,
+              "%s still contains barcode condition regex" % rel)
+        check("count_matrix.R" in text,
+              "%s must source the shared count-matrix readers" % rel)
+        check("strsplit(colnames" not in text,
+              "%s still parses count headers by splitting on dots" % rel)
+    cm = read(os.path.join(ROOT, "scripts/count_matrix.R"))
+    for needle in ("normalize_count_sample_names",
+                   "read_featurecounts_gene_counts",
+                   "read_featurecounts_transcript_counts",
+                   "check.names = FALSE"):
+        check(needle in cm, "count_matrix.R missing featureCounts header guard %r" % needle)
+    dex = read(os.path.join(ROOT, "scripts/run_dexseq.r"))
+    check("length(sampleinfo$sample_id)/2" not in dex,
+          "run_dexseq.r still uses n_samples/2 replicate filter")
+    cy = read(os.path.join(ROOT, "scripts/create_yml.py"))
+    for needle in ("--conditions", "conditions[barcode]", "at least two conditions"):
+        check(needle in cy, "create_yml.py missing G2 condition guard %r" % needle)
+    for rel in ("scripts/sample_conditions.sh", "scripts/sample_conditions.R",
+                "scripts/count_matrix.R", "scripts/stage_presplit_fastq.py"):
+        check(os.path.isfile(os.path.join(ROOT, rel)),
+              "missing G2 helper %s" % rel)
+    shc = read(os.path.join(ROOT, "scripts/sample_conditions.sh"))
+    check("cond = s" in shc and "sub(/_R[0-9]+$/, \"\", cond)" in shc,
+          "sample_conditions.sh must derive condition from sample_id group")
+    mq = rules.get("multiqc", "")
+    check('if [ ! -e "$f" ]; then' in mq,
+          "multiqc must skip absent expanded inputs (skip_qc/skip_alignment)")
+    check("test/test_audit_g2.py" in read(RUN_SH),
+          "test/run.sh must run test_audit_g2.py")
+    for needle in ("fastq_stage", "sample_conditions.sh", "mini_annotation.gtf",
+                   "skip_demultiplexing=true", "test_audit_g2.py"):
+        check(needle in readme, "README must document G2 fix %r" % needle)
+
     if errors:
         print("offline checks FAILED:")
         for err in errors:

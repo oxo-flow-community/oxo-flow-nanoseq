@@ -25,14 +25,24 @@ library(DESeq2)
 ################################################
 ################################################
 args = commandArgs(trailingOnly=TRUE)
-if (length(args) < 2) {
-    stop("Please input the directory with the featureCounts results and the sample information file", call.=FALSE)
+if (length(args) < 3) {
+    stop("Usage: run_deseq2.r <bambu|stringtie2> <counts_file> <condition_map_tsv>", call.=FALSE)
 }
 # default output file
 outfile <- "deseq2.results.txt"
 
 transcriptquant <- args[1]
-path            <-args[2]
+path            <- args[2]
+condition_map_path <- args[3]
+
+script_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+script_dir <- if (length(script_arg) > 0) {
+    dirname(normalizePath(sub("^--file=", "", script_arg[[1]])))
+} else {
+    "scripts"
+}
+source(file.path(script_dir, "sample_conditions.R"))
+source(file.path(script_dir, "count_matrix.R"))
 
 ################################################
 ################################################
@@ -42,17 +52,11 @@ path            <-args[2]
 
 #create a dataframe for all samples
 if (transcriptquant == "stringtie2"){
-    count.matrix       <- data.frame(read.table(path, sep="\t", header=TRUE, skip = 1))
-    count.matrix$Chr   <- count.matrix$Start <- count.matrix$End <- count.matrix$Length <- count.matrix$Strand <- NULL
-    colnames(count.matrix)[2:length(colnames(count.matrix))] <- unlist(lapply(strsplit(colnames(count.matrix)[2:length(colnames(count.matrix))], "\\."), "[[", 1))
-    count.matrix       <- aggregate(count.matrix[, -1],count.matrix["Geneid"],sum)
-    countTab           <- count.matrix[, -1]
-    rownames(countTab) <-count.matrix[, 1]
-}
-if (transcriptquant == "bambu"){
-    countTab           <- data.frame(read.table(path, sep="\t", header=TRUE, row.names = 1))
-    colnames(countTab) <- unlist(lapply(strsplit(colnames(countTab), "\\."), "[[", 1))
-    countTab[, 1:length(colnames(countTab))] <- sapply(countTab, as.integer)
+    countTab <- read_featurecounts_gene_counts(path)
+} else if (transcriptquant == "bambu"){
+    countTab <- read_bambu_gene_counts(path)
+} else {
+    stop(sprintf("Unknown quantification method: %s", transcriptquant), call.=FALSE)
 }
 
 
@@ -63,8 +67,7 @@ if (transcriptquant == "bambu"){
 ################################################
 
 sample <- colnames(countTab)
-group <- sub("(^[^-]+)_.*", "\\1", sample)
-sampInfo <- data.frame(group, row.names = sample)
+sampInfo <- map_sample_conditions(sample, condition_map_path)
 if (!all(rownames(sampInfo) == colnames(countTab))){
     sampInfo <- sampInfo[match(colnames(countTab), rownames(sampInfo)), ]
 }
@@ -75,7 +78,7 @@ if (!all(rownames(sampInfo) == colnames(countTab))){
 ################################################
 ################################################
 
-dds <- DESeqDataSetFromMatrix(countData = countTab, colData = sampInfo, design = ~ group)
+dds <- DESeqDataSetFromMatrix(countData = countTab, colData = sampInfo, design = ~ condition)
 dds <- DESeq(dds)
 res <- results(dds)
 resOrdered <- res[order(res$pvalue),]
