@@ -7,7 +7,7 @@ isolated sandboxes with deterministic boundary stubs on PATH.  The stubs
 assert tool-boundary contracts (e.g. bcftools --output-type z, tabix -f,
 cuteSV private work dir) and write minimal real outputs with numeric content;
 they do not run the upstream scientific algorithms.  Real-tool integration
-checks live in test_real_tools.py (run on the bench host where envs exist).
+checks live in test_real_tools.py (run where the pinned envs are installed).
 """
 import gzip
 import io

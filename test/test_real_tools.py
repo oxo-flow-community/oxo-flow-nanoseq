@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-tool integration checks for the audit-B fixes.
 
-Run on the csu-bioinfo bench host (or any host with the pinned envs present)
+Run on any host with the pinned envs present
 with the same OXO engine and PATH setup used by test/run.sh.  Each check uses
 a real tool from an existing conda env and a deterministic tiny fixture; when
 a tool/env is absent the check is reported SKIP rather than silently passed.

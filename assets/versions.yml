@@ -2,9 +2,11 @@
 #
 # Upstream nf-core/nanoseq collects per-process versions.yml at run time and
 # merges them with custom_dumpsoftwareversions. The port pins the same
-# versions statically: every value below is the exact container tag shipped
-# in [rules.environment] of the corresponding rule (see README fidelity
-# table). The merge script (scripts/dumpsoftwareversions.py) is the upstream
+# versions statically: every value below is the pinned environment package
+# version in [rules.environment] of the corresponding rule (see README
+# fidelity table). Where several container tags were consolidated onto one
+# pinned environment (samtools and MultiQC), the actual environment version
+# is reported. The merge script (scripts/dumpsoftwareversions.py) is the upstream
 # template with its Groovy placeholders materialized.
 "nanoseq:samplesheet_check":
     python: 3.8.3
@@ -15,7 +17,7 @@
 "nanoseq:fastqc":
     fastqc: 0.11.9
 "nanoseq:get_chrom_sizes":
-    samtools: 1.13
+    samtools: 1.16.1
 "nanoseq:gtf2bed":
     perl: 5.26.2
 "nanoseq:samtools_faidx":
@@ -25,7 +27,7 @@
 "nanoseq:minimap2_align":
     minimap2: 2.17
 "nanoseq:samtools_view":
-    samtools: 1.15.1
+    samtools: 1.16.1
 "nanoseq:samtools_sort":
     samtools: 1.16.1
 "nanoseq:samtools_index":
@@ -41,7 +43,7 @@
 "nanoseq:ucsc_bedgraphtobigwig":
     ucsc_bedgraphtobigwig: 377
 "nanoseq:multiqc":
-    multiqc: 1.11
+    multiqc: 1.13
 "nanoseq:get_jaffal_ref":
     curl: 7.71.1
 "nanoseq:jaffal_ref":

@@ -100,7 +100,7 @@ def main():
     check("fixture.args" in run_sh,
           "test/run.sh must exercise test/fixtures/fixture.args")
 
-    # 3. README stays coherent with defaults + fixture + bench coverage.
+    # 3. README stays coherent with defaults + fixture + coverage notes.
     check("barcode_kit = Auto" in readme,
           "README must document default barcode_kit = Auto")
     check("qcat_simple" in readme and "qcat_simple=true" in readme,
@@ -110,7 +110,7 @@ def main():
     check("test/fixtures/fixture.args" in readme,
           "README must point at test/fixtures/fixture.args")
     check("skip_fusion_analysis=true" in readme,
-          "README must document bench profile skip_fusion_analysis=true")
+          "README must document fusion skip flag skip_fusion_analysis=true")
     check("not live-covered" in readme and "fusion" in readme.lower(),
           "README must state the fusion branch is not live-covered")
     check("browser UA is required" not in readme,

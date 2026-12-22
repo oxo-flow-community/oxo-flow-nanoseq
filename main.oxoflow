@@ -35,7 +35,7 @@
 #   has no gtf, exactly like upstream where the channel is empty).
 # - Upstream CUSTOM_DUMPSOFTWAREVERSIONS merges per-process versions.yml
 #   collected at run time; the port pins the same versions statically
-#   (assets/versions.yml, tool versions = container tags) and runs the
+#   (assets/versions.yml, pinned environment versions) and runs the
 #   upstream merge script verbatim (materialized placeholders).
 
 [workflow]
@@ -55,8 +55,7 @@ protocol = "DNA"
 # demultiplexing is on; the default path therefore lets qcat detect the kit.
 # The shipped barcode-only fixture has no nanopore adapters and runs with
 # the RBK001 overrides `--arg barcode_kit=RBK001 --arg qcat_simple=true`
-# (kept in test/fixtures/fixture.args and mirrored in the bench host's
-# etc/profiles/oxo-flow-nanoseq.args; see README "Test").
+# kept in test/fixtures/fixture.args; see README "Usage").
 barcode_kit = "Auto"
 qcat_min_score = 60
 qcat_detect_middle = false
@@ -564,9 +563,9 @@ input = [
     # path) the pattern would expand to results/genome/.bed, which never
     # exists (gtf2bed is when-gated off) — the engine then records an empty
     # input manifest at completion and every re-run reports the file as
-    # "missing intermediate inputs", cascading a permanent 21-rule re-run
-    # loop (live-caught on bioinfo-wsx 2026-09-24). Ordering when gtf IS
-    # set is preserved by the explicit depends_on edge below.
+    # "missing intermediate inputs", causing a permanent 21-rule re-run
+    # loop. Ordering when gtf IS set is preserved by the explicit
+    # depends_on edge below.
 ]
 depends_on = ["gtf2bed"]
 output = ["{config.out_dir}/minimap2/{sample}.sam"]
