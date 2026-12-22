@@ -201,20 +201,34 @@ def probe_env_naming(tmp):
 
 
 def probe_samples_at_file(tmp):
-    cohort = os.path.join(tmp, "cohort.tsv")
-    open(cohort, "w").write(
+    # Distinct group/sample IDs: the shipped defaults are [[sample_groups]]
+    # name = "cohort", samples = ["barcode01", "barcode02"] (main.oxoflow).
+    # Probing with those exact IDs cannot distinguish replacement from a
+    # no-op or append, so a sheet with different IDs proves `--samples
+    # @file` REPLACES the defaults and the old default IDs are absent.
+    sheet = os.path.join(tmp, "samplesheet.tsv")
+    open(sheet, "w").write(
         "name\tsamples\n"
-        "cohort\tbarcode01,barcode02\n")
-    data = dry_run(["--samples", "@" + cohort], os.path.join(tmp, "out-cohort"))
+        "nsprobe\tfollowA,followB\n")
+    data = dry_run(["--samples", "@" + sheet], os.path.join(tmp, "out-cohort"))
     samples = data.get("samples", {}).get("ready_names", [])
-    check(sorted(samples) == ["barcode01", "barcode02"],
-          "--samples @file selected %r instead of barcode01/barcode02"
+    check(sorted(samples) == ["followA", "followB"],
+          "--samples @file selected %r instead of followA/followB"
           % samples)
     groups = data.get("sample_groups", [])
-    check(any(g.get("name") == "cohort" and
-              sorted(g.get("samples", [])) == ["barcode01", "barcode02"]
+    check(any(g.get("name") == "nsprobe" and
+              sorted(g.get("samples", [])) == ["followA", "followB"]
               for g in groups),
-          "--samples @file did not define the cohort group: %r" % groups)
+          "--samples @file did not define the nsprobe group: %r" % groups)
+    group_names = [g.get("name") for g in groups]
+    check("cohort" not in group_names,
+          "--samples @file left the default 'cohort' group in the plan: %r"
+          % groups)
+    group_samples = sorted(
+        s for g in groups for s in g.get("samples", []))
+    check("barcode01" not in group_samples and "barcode02" not in group_samples,
+          "--samples @file kept the default barcode samples in the plan: %r"
+          % groups)
 
 
 def probe_fusion_optional_any(tmp):
