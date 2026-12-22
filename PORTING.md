@@ -30,8 +30,9 @@ use:
 - **0.32.0** — `expand_inputs` gathers never prune consumers (#1380), so
   MultiQC stays planned when `skip_qc`/`skip_alignment` removes its
   FastQC/samtools inputs (v0.31.0 drops MultiQC from the plan with
-  `skip_qc=true`). The acceptance suite's template-expanded `debug --rule`
-  also requires an engine newer than 0.21.2. This sets the overall floor.
+  `skip_qc=true`). This sets the overall floor. The acceptance suite's
+  template-expanded `debug --rule` is not part of that floor: template
+  debug landed in v0.24.0.
 
 `test/engine_floor_probe.py` verifies the installed version against the
 documented floor and probes these behaviors (env hashing, `--samples @file`,

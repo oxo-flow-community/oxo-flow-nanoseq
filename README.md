@@ -44,7 +44,8 @@ for the activation keys.
 
 Requires **oxo-flow >= 0.32.0** (validated on v0.32.0 and v0.38.0).
 Features used by this workflow, its documented recipes and the acceptance
-suite (`bash test/run.sh`) have later engine floors than 0.12.0:
+suite (`bash test/run.sh`) set the 0.32.0 overall floor through these
+engine changes:
 
 | documented feature | first supported oxo-flow | engine change |
 |---|---|---|
