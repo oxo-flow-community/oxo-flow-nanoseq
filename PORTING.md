@@ -3,18 +3,49 @@
 This document records the pinned environment details behind the
 `nf-core/nanoseq` 3.1.0 port. For usage see [README.md](README.md).
 
+## Engine floor
+
+This workflow supports **oxo-flow >= 0.21.2** and is validated on v0.38.0
+(CI installs that checksum-pinned release). The floor is set by the engine
+features the workflow and README recipes use:
+
+- **0.13.1** — `--samples @cohort.tsv` replaces the declared samples from a
+  samplesheet (`@path` syntax; v0.12.0 only documented names, `first:N` and
+  `ready`).
+- **0.16.0** — content-addressed `<name>-<hash8>` environment naming and the
+  pre-staging command below. On 0.12-0.14 the engine used the YAML `name:`
+  without the hash suffix, so pre-created hashed environments would not be
+  picked up.
+- **0.21.0** — validation skips missing-input checks for rules disabled by
+  `when` (#497). The pre-split README recipe leaves `input_path` unused while
+  `skip_demultiplexing=true`.
+- **0.21.2** — plan-time pruning keeps `optional = "any"` rules when their
+  producers are when-gated false (#801). `jaffal_ref` declares
+  `optional = "any"` and consumes `{config.out_dir}/jaffal/for_jaffal.tar.gz`
+  from the when-gated `get_jaffal_ref`; engines 0.18.0-0.21.1 could prune the
+  user-supplied `jaffal_ref` branch when `jaffal_ref_dir` is set. This sets
+  the overall floor.
+
+`test/engine_floor_probe.py` verifies the installed version against the
+documented floor and probes these behaviors (env hashing, `--samples @file`,
+the user-supplied fusion branch and the pre-split recipe).
+
 ## Environment model
 
 Every rule runs in a pinned conda environment declared under `envs/*.yaml`
 (conda-forge and bioconda builds plus exact PyPI version pins,
 commit-pinned git sources, and repo-local pinned-source installers). No
-container runtime is required. The oxo-flow engine creates each
-content-addressed environment (`<yaml-name>-<sha256(spec bytes)[:8]>`) on
-first use; check readiness with `oxo-flow env check main.oxoflow`. For
-offline or pre-staged machines create the exact runtime environment with:
+container runtime is required. Starting with oxo-flow 0.16.0 (required here,
+see [Engine floor](#engine-floor)), the engine creates each content-addressed
+environment (`<yaml-name>-<sha256(spec bytes)[:8]>`) on first use; check
+readiness with `oxo-flow env check main.oxoflow`. For offline or pre-staged
+machines create the exact runtime environment with the same name:
 
 ```bash
-conda env create -n <yaml-name>-<sha256(envs/<spec>)[:8]> -f envs/<spec>
+spec=envs/qcat.yaml
+name=$(basename "$spec" .yaml)
+hash=$(sha256sum "$spec" | cut -c1-8)   # macOS: shasum -a 256 "$spec" | cut -c1-8
+conda env create -n "${name}-${hash}" -f "$spec"
 ```
 
 Do not alias a hashed environment to a plain name: whichever build last

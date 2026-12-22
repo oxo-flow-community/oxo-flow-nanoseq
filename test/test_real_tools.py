@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Real-tool integration checks for the audit-B fixes.
+"""Optional real-tool integration checks (not invoked by test/run.sh/CI).
 
-Run on any host with the pinned envs present
-with the same OXO engine and PATH setup used by test/run.sh.  Each check uses
-a real tool from an existing conda env and a deterministic tiny fixture; when
-a tool/env is absent the check is reported SKIP rather than silently passed.
-No environments are built or rebuilt here.
+Run on any host with the pinned envs present, with the same OXO engine and
+PATH setup used by test/run.sh. Each check uses a real tool from an existing
+conda env and a deterministic tiny fixture; when a tool/env is absent the
+check is reported SKIP rather than silently passed. Coverage is limited to:
+real bcftools/tabix on Sniffles/cuteSV sort+tabix and medaka bgzip/tabix,
+real NanoLyse on the checked-in lambda fixture, real bpipe + tar extraction
+for the JAFFAL shell with a fake Groovy, and a PEPPER wrapper --help smoke.
+It does NOT execute the full medaka, Sniffles/cuteSV, quantification/DE,
+modification or JAFFAL algorithms. No environments are built or rebuilt here.
 """
 import gzip
 import os

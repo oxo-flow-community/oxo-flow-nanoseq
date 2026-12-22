@@ -16,7 +16,9 @@ demultiplexing with qcat, per-sample QC with NanoPlot and FastQC, alignment
 to a reference genome with minimap2, BAM conversion/sorting/indexing and
 alignment statistics with samtools, BigWig coverage tracks via
 bedtools genomecov + UCSC bedGraphToBigWig, and a final MultiQC report that
-aggregates everything. The default path is the DNA protocol
+aggregates the FastQC reports, samtools alignment statistics and
+workflow/software-version summaries (NanoPlot reports stay per-sample). The
+default path is the DNA protocol
 (demultiplexing on, minimap2 aligner, all QC and reporting on); the
 `protocol` config key switches to the `cDNA`/`directRNA` transcriptome
 paths with the same upstream semantics.
@@ -40,11 +42,20 @@ for the activation keys.
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow >= 0.12.0** for the default `protocol = DNA` path.
-The RNA fusion branch (`jaffal_ref`, gated on `protocol != "DNA"`) declares
-`optional = "any"` and requires **oxo-flow >= 0.16.0**; install >= 0.16.0
-when running any `cDNA`/`directRNA` analysis. The release below (v0.38.0,
-validated locally and in CI) satisfies both floors. Prebuilt release binary
+Requires **oxo-flow >= 0.21.2** (validated on v0.38.0). Features used by
+this workflow and documented below have later engine floors than 0.12.0:
+
+| documented feature | first supported oxo-flow | engine change |
+|---|---|---|
+| `--samples @cohort.tsv` per-run cohort sheet | 0.13.1 | `@path` sample-sheet replacement |
+| content-addressed `<name>-<hash8>` envs and pre-staging | 0.16.0 | content-hash env naming |
+| pre-split recipe with unused `input_path` | 0.21.0 | skip missing-input checks for when-gated-off rules (#497) |
+| RNA fusion `jaffal_ref` with user `jaffal_ref_dir` | 0.21.2 | keep `optional = "any"` rules in the plan when producers are when-gated false (#801) |
+
+The fusion fix sets the overall floor: engines 0.18.0-0.21.1 would prune
+the user-supplied `jaffal_ref` branch, and the documented recipes and env
+pre-staging assume the other three fixes. The release below (v0.38.0,
+validated locally and in CI) satisfies the floor. Prebuilt release binary
 (recommended):
 
 ```bash
@@ -68,14 +79,23 @@ cd oxo-flow-nanoseq
 
 ### 3. Requirements
 
-- **Reference genome** — a genome FASTA (`--arg reference=/path/genome.fa`;
-  default `test/fixtures/refs/genome.fa`). Its basename is controlled by
+- **Reference genome and annotation** — a genome FASTA
+  (`--arg reference=/path/genome.fa`; default
+  `test/fixtures/refs/genome.fa`). Its basename is controlled by
   `reference_name` (default `genome.fa`) and drives index names. A GTF
   annotation (`--arg gtf=/path/genes.gtf --arg gtf_base=genes`) is optional
-  and only needed for the `cDNA`/`directRNA` junction-bed path.
+  for the default DNA path but **required** for `cDNA`/`directRNA`
+  quantification/differential analysis (`bambu`, `stringtie2` →
+  `featureCounts` → `DESeq2`/`DEXSeq`) and for xPore dataprep; it also feeds
+  `gtf2bed` and the RNA junction-bed (`--junc-bed`) / graphmap2 `--gtf`
+  paths. `gtf_base` names the `gtf2bed` output `genome/<gtf_base>.bed`.
 - **Samplesheet** — a CSV (`--arg input=/path/samplesheet.csv`; default
-  `test/fixtures/samplesheet.csv`) with required header
-  `group,replicate,barcode,input_file,fasta,gtf`; see
+  `test/fixtures/samplesheet.csv`) with required six-column header
+  `group,replicate,barcode,input_file,fasta,gtf`. The `fasta`/`gtf` cells
+  are validated (format/extension) and copied to
+  `pipeline_info/samplesheet.valid.csv` as metadata only: this port uses
+  the global `config.reference` and `config.gtf` for every sample, so they
+  do **not** select per-sample references or annotations. See
   [Run on your own data](#run-on-your-own-data) for the exact format.
 - **Raw reads** — one nanopore FASTQ for qcat demultiplexing
   (`--arg input_path=/path/raw.fastq.gz`), or per-sample pre-split gzipped
@@ -96,9 +116,17 @@ cd oxo-flow-nanoseq
   sources and repo-local pinned-source installers). `oxo-flow run`
   auto-creates each content-addressed environment (`<name>-<hash8>`) on
   first use. Check readiness with `oxo-flow env list main.oxoflow` /
-  `oxo-flow env check main.oxoflow`; for offline or pre-staged machines
-  create the exact runtime environment with `conda env create -n
-  <yaml-name>-<sha256(envs/<spec>)[:8]> -f envs/<spec>`.
+  `oxo-flow env check main.oxoflow`. For offline or pre-staged machines
+  create the exact runtime environment with the same
+  `<yaml-name>-<sha256(envs/<spec>)[:8]>` name (requires oxo-flow >= 0.16.0
+  so the engine looks up the hashed name):
+
+  ```bash
+  spec=envs/qcat.yaml
+  name=$(basename "$spec" .yaml)
+  hash=$(sha256sum "$spec" | cut -c1-8)   # macOS: shasum -a 256 "$spec" | cut -c1-8
+  conda env create -n "${name}-${hash}" -f "$spec"
+  ```
 - **Special gated environments** — `envs/medaka.yaml`,
   `envs/deepvariant.yaml` and `envs/pepper.yaml` use pinned source/PyPI
   builds and need network at environment-build time (GitHub, PyPI,
@@ -110,8 +138,8 @@ cd oxo-flow-nanoseq
   Package-level pins and build notes are in [PORTING.md](PORTING.md).
 - **Disk and network** — the JAFFAL reference bundle is ~1.9 GB download
   (~4.5 GB unpacked); supply a pre-extracted directory/archive via
-  `jaffal_ref_dir` for offline runs. The default run also needs network
-  only when `jaffal_ref_dir` is empty on an RNA protocol.
+  `jaffal_ref_dir` for offline runs. The default DNA path needs no network
+  at run time; an RNA run needs network only when `jaffal_ref_dir` is empty.
 
 ## Usage
 
@@ -146,12 +174,16 @@ key can be overridden on the command line with `--arg key=value`, e.g.
 
 ### Run on your own data
 
-**1. Samplesheet.** Create a CSV with the exact header
-`group,replicate,barcode,input_file,fasta,gtf` (all six columns are required;
-`barcode` is a numeric barcode such as `01`, mapped by the validator to
-`barcode01`). Use `group` for the experimental condition and `replicate` for
-the replicate number; leave `input_file` empty for demultiplexing mode, and
-provide `fasta` (and `gtf` for RNA runs):
+**1. Samplesheet.** Create a CSV with the exact six-column header
+`group,replicate,barcode,input_file,fasta,gtf` (`group`, `replicate` and
+`barcode` must be populated; `barcode` is a numeric barcode such as `01`,
+mapped by the validator to `barcode01`). Use `group` for the experimental
+condition and `replicate` for the replicate number; leave `input_file` empty
+for demultiplexing mode. The `fasta`/`gtf` cells are validated when populated
+(no spaces; `.fa`/`.fasta`/`.gz` and `.gtf`/`.gtf.gz` extensions) and copied
+into `pipeline_info/samplesheet.valid.csv`, but this port uses the global
+`--arg reference` and `--arg gtf` for all samples — these cells do **not**
+select per-sample references or annotations:
 
 ```csv
 group,replicate,barcode,input_file,fasta,gtf
@@ -199,7 +231,9 @@ each sample's gzipped FASTQ (absolute or relative path; `.fastq.gz` or
 empty and point `--arg pre_split_fastq_dir=/data/presplit` at a directory of
 `{barcode}.fastq[.gz]` files (the fallback accepts `.fastq`/`.fq` as well).
 `fastq_stage` validates/stages each sample into
-`results/qcat/fastq/{sample}.fastq.gz`:
+`results/qcat/fastq/{sample}.fastq.gz`. `input_path` is unused in this mode;
+the command below keeps a placeholder path, which requires oxo-flow >= 0.21.0
+so validation skips missing inputs for the when-gated-off `qcat` rule:
 
 ```bash
 oxo-flow run main.oxoflow -j 8 --samples @cohort.tsv \
@@ -211,20 +245,32 @@ oxo-flow run main.oxoflow -j 8 --samples @cohort.tsv \
 ```
 
 **4. Pre-aligned BAMs.** Set `skip_alignment=true` and pass
-`--arg sample_bams=/data/a.bam,/data/b.bam` (one BAM per sample in
-`samples_list` order), with `--arg bam_suffix=.bam` when downstream
+`--arg sample_bams=/data/a.bam,/data/b.bam` (one BAM per sample in the
+engine's **sorted and deduplicated** `samples_list` order, e.g.
+`barcode01`, `barcode02`, ...), with `--arg bam_suffix=.bam` when downstream
 quantification/modification rules consume the linked
-`results/minimap2/{sample}.bam` files. `bam_rename` creates the links.
+`results/minimap2/{sample}.bam` files. `bam_rename` checks the entry count
+and links each barcode to its BAM.
 
 **5. RNA protocols (`cDNA` / `directRNA`).** Add the GTF keys
 (`--arg gtf=/data/ref/genes.gtf --arg gtf_base=genes`), choose
 `--arg protocol=cDNA` or `directRNA`, and set `--arg
-quantification_method=bambu` or `stringtie2`. Fusion detection (JAFFAL) is
-on by default for `protocol != DNA`; supply a pre-extracted reference with
+quantification_method=bambu` or `stringtie2`. The GTF is required for
+quantification/differential analysis (`bambu`/`stringtie2`/`featureCounts`
+→ `DESeq2`/`DEXSeq`) and xPore dataprep, not only for junction beds; see
+[Requirements](#3-requirements). Fusion detection (JAFFAL) is on by default
+for `protocol != DNA` and needs oxo-flow >= 0.21.2 when `jaffal_ref_dir` is
+user-supplied; supply a pre-extracted reference with
 `--arg jaffal_ref_dir=/data/jaffal_ref` for offline runs, or pass
 `--arg skip_fusion_analysis=true` to skip it. For `directRNA` modification
 analysis, set `--arg nanopolish_fast5=/data/fast5` (one directory for all
-samples) or skip individual tools with `skip_xpore`/`skip_m6anet`.
+samples). **All five directRNA modification rules** (nanopolish
+index/eventalign, xPore dataprep/diffmod, m6anet dataprep/inference) require
+`nanopolish_fast5 != ""`; leaving it empty (the default) silently skips the
+entire branch, including xPore and m6anet (they consume the nanopolish
+eventalign output). When `nanopolish_fast5` is set, `skip_xpore` and
+`skip_m6anet` skip individual tools, or `skip_modification_analysis=true`
+skips all five.
 
 ### Outputs and QC
 
@@ -257,8 +303,11 @@ Representative deliverables under `out_dir` (default `results/`):
 - **Alignment QC:** inspect `samtools_stats`, `idxstats` and `flagstat`
   (mapping rate, unmapped/soft-clipped fraction, coverage uniformity) and
   the `bigWig` tracks over expected loci.
-- **MultiQC:** `multiqc/minimap2/multiqc_report.html` aggregates NanoPlot,
-  FastQC, samtools and alignment metrics; `pipeline_info/software_versions.yml`
+- **MultiQC:** `multiqc/minimap2/multiqc_report.html` aggregates the FastQC
+  reports, samtools `stats`/`flagstat`/`idxstats` outputs and the
+  workflow/software-version summaries. It does **not** aggregate NanoPlot
+  outputs (those stay per-sample under `nanoplot/<barcode>/`); featureCounts
+  summaries are also excluded (see Deviation 9). `pipeline_info/software_versions.yml`
   records the static tool versions.
 - **Gated branches:** check variant call counts/quality, quantification
   gene/transcript counts and sample-condition mapping (`control` vs
@@ -274,12 +323,12 @@ All 46 `[config]` keys are listed below with defaults and units/allowed values. 
 | key | default | allowed / units / notes |
 |---|---|---|
 | `input` | "test/fixtures/samplesheet.csv" | path; samplesheet CSV (`group,replicate,barcode,input_file,fasta,gtf`; see Usage) |
-| `input_path` | "test/fixtures/raw/sample.fastq.gz" | path; raw nanopore FASTQ demultiplexed by qcat (unused when `skip_demultiplexing=true`) |
+| `input_path` | "test/fixtures/raw/sample.fastq.gz" | path; raw nanopore FASTQ demultiplexed by qcat (unused when `skip_demultiplexing=true`; missing-input validation is skipped for the when-gated-off `qcat` rule on oxo-flow >= 0.21.0) |
 | `protocol` | "DNA" | `DNA`, `cDNA` or `directRNA` (upstream mandatory; default `DNA`) |
 | `reference` | "test/fixtures/refs/genome.fa" | path; genome FASTA (indexed by `samtools_faidx`/`get_chrom_sizes`) |
 | `reference_name` | "genome.fa" | string; staged basename used for index names (`genome.fa.mmi`, `.sizes`, `.fai`) |
-| `gtf` | (empty) | path; optional GTF annotation (cDNA/directRNA junction-bed path) |
-| `gtf_base` | (empty) | string; basename used for the `gtf2bed` output (`<gtf_base>.bed`); only needed when `gtf` is set |
+| `gtf` | (empty) | path; GTF annotation. Optional for DNA; **required** for `cDNA`/`directRNA` quantification/differential analysis (`bambu`, `stringtie2` → `featureCounts` → `DESeq2`/`DEXSeq`) and xPore dataprep; also feeds `gtf2bed` and RNA `--junc-bed`/graphmap2 `--gtf` paths |
+| `gtf_base` | (empty) | string; basename for the `gtf2bed` output `genome/<gtf_base>.bed`, used as minimap2 `--junc-bed` on RNA when set; only needed when `gtf` is set |
 | `out_dir` | "results" | directory; output root (default `results/`; relative or absolute) |
 
 #### Demultiplexing
@@ -302,14 +351,14 @@ All 46 `[config]` keys are listed below with defaults and units/allowed values. 
 | `aligner` | "minimap2" | `minimap2` (default) or `graphmap2` |
 | `stranded` | false | bool; stranded RNA alignment flags (cDNA/directRNA) |
 | `skip_alignment` | false | bool; skip alignment and link pre-aligned BAMs from `sample_bams` |
-| `sample_bams` | (empty) | comma-separated paths; one BAM per sample in `samples_list` order when `skip_alignment=true` |
+| `sample_bams` | (empty) | comma-separated paths; one BAM per sample in the engine's sorted and deduplicated `samples_list` order when `skip_alignment=true` |
 | `bam_suffix` | ".sorted.bam" | string; suffix for per-sample BAMs consumed downstream (`.sorted.bam` aligned; set `.bam` for pre-aligned links) |
 
 #### QC, tracks and reporting
 
 | key | default | allowed / units / notes |
 |---|---|---|
-| `skip_qc` | false | bool; skip QC rules (NanoPlot, FastQC, MultiQC) |
+| `skip_qc` | false | bool; skip NanoPlot and FastQC only — does **not** skip MultiQC (set `skip_multiqc=true` for the report) |
 | `skip_nanoplot` | false | bool; skip NanoPlot |
 | `skip_fastqc` | false | bool; skip FastQC |
 | `skip_multiqc` | false | bool; skip MultiQC |
@@ -338,10 +387,10 @@ All 46 `[config]` keys are listed below with defaults and units/allowed values. 
 | `quantification_method` | "bambu" | `bambu` (default) or `stringtie2` (cDNA/directRNA) |
 | `skip_quantification` | false | bool; skip transcript quantification (cDNA/directRNA) |
 | `skip_differential_analysis` | false | bool; skip DESeq2/DEXSeq (cDNA/directRNA) |
-| `skip_modification_analysis` | false | bool; skip nanopolish/xPore/m6anet (directRNA; nanopolish also requires `nanopolish_fast5`) |
-| `skip_xpore` | false | bool; skip xPore modification branch |
-| `skip_m6anet` | false | bool; skip m6anet modification branch |
-| `nanopolish_fast5` | (empty) | directory; one fast5 directory for all samples (empty disables nanopolish event alignment) |
+| `skip_modification_analysis` | false | bool; skip all directRNA modification rules (nanopolish eventalign, xPore, m6anet); the branch also requires `nanopolish_fast5` to be set |
+| `skip_xpore` | false | bool; skip xPore modification branch (when directRNA, `!skip_modification_analysis` and `nanopolish_fast5` is set) |
+| `skip_m6anet` | false | bool; skip m6anet modification branch (when directRNA, `!skip_modification_analysis` and `nanopolish_fast5` is set) |
+| `nanopolish_fast5` | (empty) | directory; one fast5 directory for all samples. Empty (default) disables the **entire** directRNA modification branch — all five rules, including xPore/m6anet, because they consume nanopolish eventalign |
 
 #### RNA fusion
 
@@ -381,7 +430,7 @@ deviations.
 | BEDTOOLS_GENOMECOV | `bedtools_genomecov` | bedtools 2.29.2 | identical (`genomecov -split -ibam -bg \| bedtools sort`; upstream hardcodes `-split`) |
 | UCSC_BEDGRAPHTOBIGWIG | `ucsc_bedgraphtobigwig` | ucsc-bedgraphtobigwig 377 | identical (`bedGraphToBigWig <bedgraph> <sizes>`) |
 | CUSTOM_DUMPSOFTWAREVERSIONS | `dumpsoftwareversions` | python 3.10 (envs/multiqc.yaml) | upstream merges per-process `versions.yml` collected at run time; the port pins the same versions statically in `assets/versions.yml` (values = pinned environment versions) and runs the upstream merge script verbatim |
-| MULTIQC | `multiqc` | multiqc 1.13 | identical (`multiqc -f .` on a dir with config + report inputs); `--title`/`--config` conditionals preserved; output at `results/multiqc/minimap2/` matching the upstream publishDir path |
+| MULTIQC | `multiqc` | multiqc 1.13 | identical (`multiqc -f .` on a dir with config + report inputs: FastQC html/zip, samtools `stats`/`flagstat`/`idxstats`, workflow summary and software versions; NanoPlot is not an input); `--title`/`--config` conditionals preserved; output at `results/multiqc/minimap2/` matching the upstream publishDir path |
 
 Deviation (identity model, see also `main.oxoflow` header): upstream
 demultiplexes the raw fastq into **barcode-named** files and then joins them
@@ -393,6 +442,13 @@ command and intermediate filename upstream-identical. The samplesheet
 fixture maps barcodes `01`/`02` exactly like the upstream test data.
 
 ### Gated branches (all off by default, matching upstream defaults)
+
+Gate expressions below are abbreviated in places: alignment/coverage rows
+also require `!skip_alignment`, variant-caller chains share
+`call_variants && protocol == DNA` with `!skip_vc` (short) or `!skip_sv`
+(structural), and quantification/DE rows share `protocol != DNA &&
+!skip_quantification` (DE additionally `!skip_differential_analysis`). The
+exact `when` expression for every rule is in `main.oxoflow`.
 
 | Upstream process/rule | oxo-flow rule | Tool (version) | Gate / notes |
 |---|---|---|---|
@@ -422,12 +478,12 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 | DESEQ2 | `deseq2` (bambu counts) / `deseq2_featurecounts` (featureCounts counts) | R 4.2 + DESeq2 1.38.0 (envs/deseq2.yaml) | `!skip_differential_analysis`; mutually exclusive on `quantification_method`; uses the validated samplesheet condition map (`scripts/sample_conditions.sh` → `run_deseq2.r` design `~ condition`) instead of barcode-as-condition; results under `results/bambu/deseq2/` (upstream publishDir quirk kept) |
 | DEXSEQ | `dexseq` (bambu counts) / `dexseq_featurecounts` (featureCounts counts) | R 4.2 + DEXSeq 1.44.0 + DRIMSeq 1.26.0 + stageR 1.20.0 (envs/dexseq.yaml) | same gates; same samplesheet condition map; `n_samp_gene`/`n_samp_feature` use the minimum replicates per condition rather than `n_samples/2`; `run_dexseq.r` consumes the generated condition map |
 | NANOPOLISH_INDEX_EVENTALIGN | `nanopolish_index_eventalign` | nanopolish 0.13.2 | `protocol == directRNA && !skip_modification_analysis && nanopolish_fast5 != ""`; `nanopolish index -d <fast5>` + `eventalign --scale-events --signal-index` (see Deviations for the fast5 gate guard) |
-| XPORE_DATAPREP | `xpore_dataprep` | xpore 2.1 | `!skip_xpore` (same branch gate); `--genome --gtf_or_gff --transcript_fasta` |
+| XPORE_DATAPREP | `xpore_dataprep` | xpore 2.1 | `protocol == directRNA && !skip_modification_analysis && !skip_xpore && nanopolish_fast5 != ""`; `--genome --gtf_or_gff --transcript_fasta` (requires `config.gtf`) |
 | XPORE_DIFFMOD | `xpore_diffmod` | xpore 2.1 | same gate; `create_yml.py --conditions <map>` maps barcode basenames to samplesheet conditions/replicates (requires ≥2 conditions) instead of using barcodes as conditions; depends_on dataprep dirs + samplesheet_check |
-| M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (envs/m6anet.yaml; upstream 1.0 has no bioconda build) | `!skip_m6anet` (same branch gate) |
+| M6ANET_DATAPREP | `m6anet_dataprep` | m6anet 2.0.2 (envs/m6anet.yaml; upstream 1.0 has no bioconda build) | `protocol == directRNA && !skip_modification_analysis && !skip_m6anet && nanopolish_fast5 != ""` |
 | M6ANET_INFERENCE | `m6anet_inference` | m6anet 2.0.2 (envs/m6anet.yaml; same deviation) | same gate; `--batch_size 512 --num_iterations 5 --device cpu`; depends_on dataprep dir |
 | BAM_RENAME | `bam_rename` | sed 4.7.0 (envs/sed.yaml) | `skip_alignment && sample_bams != ""`; fans out per sample from `samples_list`, pairs each barcode with its `sample_bams` entry (sorted `samples_list` order, count/missing/empty checks), links absolute targets unconditionally so reruns with a changed list replace stale/broken links; declared outputs are `{config.out_dir}/minimap2/{sample}.bam` |
-| GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3--hdfd78af_0 | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (bounded retry/timeout + staged non-empty check + stale cleanup; see Deviations 11); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or archive (locked atomic extraction mirroring upstream UNTAR's single-top-level strip into `results/jaffal/for_jaffal/`), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` in a per-sample `mktemp -d` cwd and maps `jaffa_results.fasta/.csv` to `results/jaffal/<sample>.{fasta,csv}`; `optional = "any"` keeps the user-supplied branch runnable when `get_jaffal_ref` is skipped |
+| GET_JAFFAL_REF + UNTAR + JAFFAL (RNA fusion, `protocol` cDNA/directRNA) | `get_jaffal_ref` + `jaffal_ref` (per-sample instances) | curl 7.71.1 / jaffa 2.3 (envs/jaffa.yaml) | `get_jaffal_ref` downloads the figshare bundle only when `jaffal_ref_dir == ""` (bounded retry/timeout + staged non-empty check + stale cleanup; see Deviations 11); `jaffal_ref` accepts `jaffal_ref_dir` as a pre-extracted directory or archive (locked atomic extraction mirroring upstream UNTAR's single-top-level strip into `results/jaffal/for_jaffal/`), else consumes the downloaded bundle; runs `bpipe run -p refBase=… JAFFAL.groovy <fastq>` in a per-sample `mktemp -d` cwd and maps `jaffa_results.fasta/.csv` to `results/jaffal/<sample>.{fasta,csv}`; `optional = "any"` keeps the user-supplied branch runnable when `get_jaffal_ref` is skipped |
 
 ### Not ported (remainder)
 
@@ -464,9 +520,12 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
    `quantification_method`. The upstream publishDir quirk (deseq2/dexseq
    results under `results/bambu/`) is kept verbatim.
 5. **nanopolish fast5**: upstream takes a per-sample fast5 path; the port
-   takes `nanopolish_fast5` as one directory and adds a `!= ""` gate guard so
-   the directRNA modification branch only runs when it is configured (upstream
-   runs nanopolish whenever `protocol == directRNA`).
+   takes `nanopolish_fast5` as one directory and adds a `!= ""` gate guard to
+   **all five** directRNA modification rules (`nanopolish_index_eventalign`,
+   `xpore_dataprep`, `xpore_diffmod`, `m6anet_dataprep`, `m6anet_inference`),
+   because xPore and m6anet consume the nanopolish eventalign output. Empty
+   `nanopolish_fast5` therefore disables the whole branch, not only
+   nanopolish; upstream runs the branch whenever `protocol == directRNA`.
 6. **deepvariant_gpu**: the pepper rule honors the `-g` flag from
    `deepvariant_gpu`, but `envs/pepper.yaml` is CPU-only (PyTorch 1.10.0 CPU +
    torchvision 0.11.2 CPU + onnxruntime CPU, mirroring the upstream CPU
@@ -561,8 +620,10 @@ fixture maps barcodes `01`/`02` exactly like the upstream test data.
 18. **minimap2 index ordering and MultiQC skip flags**: `minimap2_index` now
     declares `depends_on = ["gtf2bed"]` (same ordering as `minimap2_align`) so
     the optional `--junc-bed` exists before an RNA index starts. MultiQC's
-    input staging skips absent QC/alignment paths instead of creating dangling
-    symlinks when `skip_qc`/`skip_alignment` disables their producers.
+    input staging skips absent FastQC/samtools paths instead of creating
+    dangling symlinks when `skip_qc` disables FastQC or `skip_alignment`
+    disables the samtools stats rules. `skip_qc` does not gate MultiQC itself;
+    use `skip_multiqc` for that.
 19. **Offline RNA annotation fixture**: `test/fixtures/rna/mini_genome.fa` +
     `mini_annotation.gtf` (with the two-condition samplesheet fixture) drive
     executed cDNA/directRNA branch tests with stubbed tools; they do not
@@ -595,27 +656,43 @@ does not delete pre-existing `results/` from your checkout. It covers:
   private `cuteSV` work_dir, fixed JAFFAL result names), not the scientific
   algorithms; outputs, numeric values, rerun idempotency, failure injection
   and error messages are asserted.
+- `test/engine_floor_probe.py` — engine-floor and feature probe: checks the
+  installed oxo-flow version against the documented floor, verifies the
+  `<name>-<hash8>` env naming (using a fake conda), `--samples @cohort.tsv`
+  replacement, the user-supplied `jaffal_ref` branch with a when-skipped
+  `get_jaffal_ref`, and the pre-split recipe with an unused `input_path`.
 - `test/test_audit_g2.py` — executed regression tests for condition
   metadata (`sample_conditions.sh`), pre-split staging
   (`skip_demultiplexing=true` + `fastq_stage`), configurable barcodes,
   featureCounts/DESeq2/DEXSeq headers, minimap2 `gtf2bed` ordering, MultiQC
-  skip flags, and the annotated-transcript RNA fixture
+  skip flags/inputs, documented config-gate contracts, and the
+  annotated-transcript RNA fixture
   (`test/fixtures/rna/mini_genome.fa` + `mini_annotation.gtf`).
 - `oxo-flow validate`, `lint`, `dry-run` with the default config and with
   `test/fixtures/fixture.args`, plus debug expanded-command checks.
 
-`test/test_real_tools.py` is an optional real-tool probe (bcftools/tabix,
-NanoLyse, bpipe, PEPPER env smoke) for environments where the pinned envs
-exist; it is not part of the stubbed pass count.
+`test/test_real_tools.py` is an optional real-tool probe (real
+bcftools/tabix including medaka bgzip/tabix, NanoLyse, bpipe + tar
+extraction with a fake Groovy, PEPPER `--help` smoke) for environments where
+the pinned envs exist. It does not execute the full medaka or Sniffles/cuteSV
+callers, is not invoked by `test/run.sh` or CI, and is not part of the
+stubbed pass count.
 
 ## Verification scope
 
+Status labels distinguish live evidence, optional real-tool probes and offline
+boundary-stub execution. `test/run.sh` and CI execute the offline checks,
+stubbed branch/rule tests, engine-floor probe, validate/lint and dry-runs;
+they do not run `test/test_real_tools.py` or heavy upstream algorithms.
+
 | Area | Status | Notes |
 |---|---|---|
-| default `protocol = DNA` path (qcat → NanoPlot/FastQC → minimap2 → bigWig → MultiQC) | live-verified | full default path on the shipped barcoded fixture; also runs on the fixture with `barcode_kit=RBK001` and `qcat_simple=true` |
-| medaka short-variant chain, Sniffles/cuteSV structural-variant chain, NanoLyse branch | live-verified | exercised on the tiny fixture reads (see test notes) |
-| `cDNA`/`directRNA` quantification (bambu/stringtie2) | tool-execution verified | tools execute with the checked-in mini GTF and fixture; the 60-read fixture does not overlap the annotated chr1 region, so a real-tool full RNA run on overlapping reads remains the live boundary |
-| RNA fusion (JAFFAL) | **not live-covered** | gated off on the DNA path; the fixture/CI DNA path sets `skip_fusion_analysis=true`, and the figshare reference bundle is not staged. Annotated RNA tests use stubs and `test/fixtures/rna/mini_annotation.gtf` |
+| default `protocol = DNA` path (qcat → NanoPlot/FastQC → minimap2 → bigWig → MultiQC) | live-verified | full default path on the shipped 60-read barcoded fixture with `barcode_kit=RBK001` and `qcat_simple=true`; CI/offline suite replays the plan and all rule shells with boundary stubs |
+| medaka short-variant chain (medaka_variant → bgzip → tabix) | offline stubbed; **not live-covered by CI** | `test/test_branch_rules.py` executes the rule shells with deterministic boundary stubs, plan gates and failure/rerun checks; `test/test_real_tools.py` covers real bgzip/tabix (optional) but not the medaka caller. A historical bench run on the tiny fixture (`--samples barcode01` only) completed with medaka 1.4.4, but that 60-read fixture has no meaningful variant signal; full medaka `call_variant` is not re-run by `test/run.sh`/CI |
+| Sniffles/cuteSV structural-variant chain (caller → bcftools sort → tabix) | offline stubbed; real bcftools/tabix optional | `test/test_branch_rules.py` executes both caller shells and sort/tabix shells with boundary stubs (parallel samples, private scratch, BGZF sort, `tabix -f` rerun) and plan gates. Real bcftools/tabix are exercised only by the optional `test/test_real_tools.py`; the full Sniffles/cuteSV callers are not live-covered |
+| NanoLyse branch | offline stubbed; real tool optional | boundary-stub rule execution and plan gate in `test/test_branch_rules.py`; `test/test_real_tools.py` runs real NanoLyse 1.2.0 with the checked-in lambda fixture when its env exists |
+| `cDNA`/`directRNA` quantification + differential (bambu/stringtie2, DESeq2/DEXSeq) | boundary-stub executed; **not live-covered** | `test/test_branch_rules.py` and `test/test_audit_g2.py` execute the rule shells on `test/fixtures/rna/mini_genome.fa`/`mini_annotation.gtf` with deterministic stubs. Historical smoke runs used the 60-read fixture, whose reads align to the `real_read_*` contigs rather than the annotated chr1 region, so bambu read filtering legitimately fails on zero-overlap data; a real-tool full RNA run on reads overlapping those transcripts remains the live boundary |
+| RNA fusion (JAFFAL) | **not live-covered** | gated off on the DNA path; the fixture/CI DNA path sets `skip_fusion_analysis=true`, and the figshare reference bundle is not staged. Annotated RNA tests use boundary stubs and `test/fixtures/rna/mini_annotation.gtf`; the optional `test/test_real_tools.py` check covers real bpipe + tar extraction with a fake Groovy, not full JAFFAL |
 | adapter-aware qcat `Auto` + EPI2ME model | not live-covered by the fixture | the barcode-only fixture has no nanopore adapters and uses the documented `test/fixtures/fixture.args` overrides (`barcode_kit=RBK001`, `qcat_simple=true`); real adapter-containing reads use the upstream-faithful defaults |
 | all gated branches and failure paths | executed offline | every rule shell runs in `test/test_branch_rules.py` with deterministic boundary stubs and plan-gate checks; scientific algorithms are not executed by stubs |
 

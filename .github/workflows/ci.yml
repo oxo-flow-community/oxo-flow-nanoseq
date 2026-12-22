@@ -25,5 +25,8 @@ jobs:
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version
 
-      - name: Validate, lint, dry-run
+      - name: Engine-floor and documented-feature probe
+        run: python3 test/engine_floor_probe.py
+
+      - name: Validate, lint, dry-run and full offline suite
         run: ./test/run.sh

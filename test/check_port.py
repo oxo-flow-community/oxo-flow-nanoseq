@@ -490,6 +490,209 @@ def main():
                    "skip_demultiplexing=true", "test_audit_g2.py"):
         check(needle in readme, "README must document G2 fix %r" % needle)
 
+    # 11. Usability/accuracy guards (PR #26 review): engine floors, config
+    # gating/companion claims, MultiQC inputs, verification scope.
+    porting = read(os.path.join(ROOT, "PORTING.md"))
+    ci = read(os.path.join(ROOT, ".github/workflows/ci.yml"))
+    test_real = read(os.path.join(ROOT, "test", "test_real_tools.py"))
+    meta_engine = meta.get("installation", {}).get("engine", "")
+    meta_reqs = " ".join(meta.get("installation", {}).get("requirements", []))
+
+    floor_m = re.search(r"Requires \*\*oxo-flow >= (\d+\.\d+\.\d+)\*\*", readme)
+    check(floor_m is not None,
+          "README must state 'Requires **oxo-flow >= X.Y.Z**'")
+    if floor_m:
+        floor = floor_m.group(1)
+        floor_t = tuple(int(x) for x in floor.split("."))
+        check(floor_t >= (0, 21, 2),
+              "README engine floor %s must be >= 0.21.2 (optional=any fix #801)" % floor)
+        check("oxo-flow >= " + floor in meta_engine,
+              "metadata installation.engine must match README floor %s" % floor)
+        check("oxo-flow >= " + floor in porting,
+              "PORTING.md must state the README engine floor %s" % floor)
+        check(
+            "0.13.1" in readme and "--samples @" in readme and
+            "0.16.0" in readme and "hash8" in readme and
+            "0.21.0" in readme and "input_path" in readme and
+            "0.21.2" in readme and 'optional = "any"' in readme,
+            "README must document the per-feature engine floors "
+            "(0.13.1 --samples @, 0.16.0 hash8 envs, 0.21.0 unused input_path, "
+            "0.21.2 optional=any)")
+        check("0.13.1" in porting and "0.16.0" in porting and
+              "0.21.0" in porting and "0.21.2" in porting and
+              "optional = \"any\"" in porting,
+              "PORTING.md must document the per-feature engine floors")
+    check("Requires **oxo-flow >= 0.12.0**" not in readme and
+          "oxo-flow >= 0.12.0" not in meta_engine and
+          "Requires **oxo-flow >= 0.16.0**" not in readme and
+          "install >= 0.16.0" not in readme and
+          ">= 0.16.0" not in meta_engine,
+          "stale 0.12.0/0.16.0 engine-floor claims remain")
+    check("0.12-0.14" in porting,
+          "PORTING.md should note pre-0.16 env naming used the plain YAML name")
+    ci_pins = re.findall(
+        r"releases/download/v(\d+\.\d+\.\d+)/oxo-flow-v\1", ci)
+    readme_pins = re.findall(
+        r"releases/download/v(\d+\.\d+\.\d+)/oxo-flow-v\1", readme)
+    check(bool(ci_pins) and bool(floor_m) and
+          tuple(int(x) for x in ci_pins[0].split(".")) >= floor_t,
+          "CI must pin an oxo-flow release >= the documented floor")
+    check(ci_pins and readme_pins and ci_pins[0] == readme_pins[0],
+          "CI and README must pin the same oxo-flow release (got %r vs %r)"
+          % (ci_pins, readme_pins))
+    check("sha256sum -c -" in ci and re.search(r"\b[0-9a-f]{64}\b", ci) is not None,
+          "CI must verify the release tarball checksum")
+    check("test/engine_floor_probe.py" in ci,
+          "CI must run test/engine_floor_probe.py")
+    check("test/engine_floor_probe.py" in read(RUN_SH),
+          "test/run.sh must run test/engine_floor_probe.py")
+    check(os.path.isfile(os.path.join(ROOT, "test/engine_floor_probe.py")),
+          "missing test/engine_floor_probe.py")
+    check("sha256sum" in readme and "conda env create -n" in readme and
+          "sha256sum" in porting and 'conda env create -n "${name}-${hash}"' in porting,
+          "README/PORTING must give a copy-paste hash-named env pre-stage example")
+
+    # Rule blocks for gate checks.
+    blocks = {}
+    for block in re.split(r"(?m)^\[\[rules\]\]\s*$", wf_text)[1:]:
+        nm = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+        if nm:
+            blocks[nm.group(1)] = block
+
+    def when_of(rule):
+        m = re.search(r'(?m)^when\s*=\s*("(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')',
+                      blocks.get(rule, ""))
+        return m.group(1) if m else ""
+
+    # skip_qc does not gate MultiQC; skip_multiqc does.
+    check("!config.skip_qc" in when_of("nanoplot") and
+          "!config.skip_qc" in when_of("fastqc"),
+          "nanoplot/fastqc must be gated by !config.skip_qc")
+    check(when_of("multiqc") == '"!config.skip_multiqc"',
+          "multiqc must be gated only by !config.skip_multiqc, got %r"
+          % when_of("multiqc"))
+    skip_qc_row = next((ln for ln in readme.splitlines()
+                        if ln.startswith("| `skip_qc` |")), "")
+    check("does **not** skip MultiQC" in skip_qc_row and
+          "skip_multiqc" in skip_qc_row,
+          "README skip_qc row must state that it does not skip MultiQC and "
+          "point to skip_multiqc")
+    check("skip QC rules (NanoPlot, FastQC, MultiQC)" not in readme,
+          "README still claims skip_qc skips MultiQC")
+
+    # nanopolish_fast5 gates all five directRNA modification rules.
+    mod_rules = ("nanopolish_index_eventalign", "xpore_dataprep",
+                 "xpore_diffmod", "m6anet_dataprep", "m6anet_inference")
+    for rule in mod_rules:
+        cond = when_of(rule)
+        check('config.protocol == "directRNA"' in cond and
+              "!config.skip_modification_analysis" in cond and
+              'config.nanopolish_fast5 != ""' in cond,
+              "rule %s must require directRNA, !skip_modification_analysis "
+              "and nanopolish_fast5 != \"\": %r" % (rule, cond))
+    skip_mod_row = next((ln for ln in readme.splitlines()
+                         if ln.startswith("| `skip_modification_analysis` |")), "")
+    fast5_row = next((ln for ln in readme.splitlines()
+                      if ln.startswith("| `nanopolish_fast5` |")), "")
+    check("all directRNA modification rules" in skip_mod_row and
+          "`nanopolish_fast5`" in skip_mod_row,
+          "README skip_modification_analysis row must list all directRNA "
+          "modification rules and the nanopolish_fast5 requirement")
+    check("all five rules" in fast5_row and "xPore/m6anet" in fast5_row,
+          "README nanopolish_fast5 row must state that empty fast5 disables "
+          "all five rules including xPore/m6anet")
+    check("empty disables nanopolish event alignment" not in readme and
+          "nanopolish also requires `nanopolish_fast5`" not in readme,
+          "README still contains the narrow nanopolish_fast5 claim")
+    for rule in ("xpore_dataprep", "m6anet_dataprep"):
+        check('config.nanopolish_fast5 != ""' in when_of(rule),
+              "%s fidelity gate must include nanopolish_fast5" % rule)
+
+    # GTF requirement scope and samplesheet metadata-only columns.
+    gtf_row = next((ln for ln in readme.splitlines()
+                    if ln.startswith("| `gtf` |")), "")
+    check("required" in gtf_row and "quantification" in gtf_row and
+          "xPore" in gtf_row,
+          "README gtf row must mark GTF required for quantification/differential "
+          "and xPore, not only junction beds")
+    check("only needed for the `cDNA`/`directRNA` junction-bed path" not in readme,
+          "README still claims GTF is only needed for junction-bed")
+    check("xPore dataprep" in meta_reqs and "quantification" in meta_reqs and
+          "metadata only" in meta_reqs and "optional GTF" not in meta_reqs,
+          "metadata requirements must document GTF scope and samplesheet "
+          "fasta/gtf metadata-only semantics")
+    check("metadata only" in readme and "do **not**" in readme and
+          "per-sample references" in readme,
+          "README must state samplesheet fasta/gtf cells are metadata only "
+          "and do not select per-sample references")
+    for rule in ("gtf2bed", "bambu", "stringtie2", "xpore_dataprep"):
+        check('"{config.gtf}"' in blocks.get(rule, ""),
+              "rule %s must declare {config.gtf} as an input" % rule)
+
+    # MultiQC inputs exclude NanoPlot (port and upstream).
+    mq_block = blocks.get("multiqc", "")
+    check("nanoplot" not in mq_block.lower(),
+          "multiqc rule must not declare NanoPlot inputs")
+    check("aggregates everything" not in readme and
+          "aggregates NanoPlot" not in readme and
+          "does **not** aggregate NanoPlot" in readme,
+          "README must correct MultiQC/NanoPlot aggregation claims")
+    qc_idx = readme.find("- **MultiQC:**")
+    check(qc_idx != -1 and "NanoPlot" in readme[qc_idx:qc_idx + 700],
+          "README QC checklist must mention NanoPlot is not aggregated")
+
+    # Verification scope claims match executed/optional test coverage.
+    check("see test notes" not in readme,
+          "README still points at nonexistent 'test notes'")
+    check("tool-execution verified" not in readme,
+          "README still claims 'tool-execution verified' quantification")
+    vs_start = readme.find("## Verification scope")
+    vs_end = readme.find("\n## ", vs_start + 1)
+    vs = readme[vs_start:vs_end if vs_end != -1 else len(readme)]
+    for line in vs.splitlines():
+        low = line.lower()
+        if not line.startswith("|"):
+            continue
+        if "medaka" in low:
+            check("live-verified" not in low and "stub" in low and
+                  "not live-covered" in low,
+                  "medaka verification row must be labeled stub/not live-covered")
+        if "sniffles/cutesv" in low:
+            check("live-verified" not in low and "stub" in low and
+                  "optional" in low,
+                  "Sniffles/cuteSV verification row must be labeled stub + optional")
+        if "quantification" in low:
+            check("stub" in low and "not live-covered" in low,
+                  "quantification verification row must be labeled stub/not live-covered")
+        if "nanolyse" in low:
+            check("live-verified" not in low and "stub" in low,
+                  "NanoLyse verification row must be labeled stub + optional real tool")
+        if "rna fusion" in low:
+            check("not live-covered" in low,
+                  "RNA fusion row must be labeled not live-covered")
+    check("does not execute the full medaka or Sniffles/cuteSV" in readme and
+          "is not invoked by `test/run.sh` or CI" in readme,
+          "README must state the optional test_real_tools.py coverage and "
+          "that it is not invoked by run.sh/CI")
+    check("test/test_real_tools.py" in readme and "optional" in readme,
+          "README must describe test_real_tools.py as optional")
+    for fn in ("check_real_bcftools_tabix", "check_real_nanolyse",
+               "check_real_bpipe_jaffal", "check_real_pepper_smoke"):
+        check(fn in test_real,
+              "test_real_tools.py coverage changed (%s missing); update README "
+              "Verification scope" % fn)
+    for rule in ("medaka_variant", "sniffles", "cutesv", "bambu",
+                 "stringtie2", "deseq2", "dexseq", "xpore_diffmod"):
+        check('run_rule("%s"' % rule not in test_real,
+              "test_real_tools.py now executes %s; update README Verification "
+              "scope" % rule)
+    check("jaffa 2.3--hdfd78af_0" not in readme,
+          "README fidelity label should match the env pin jaffa 2.3")
+    check("sorted and deduplicated" in readme,
+          "README sample_bams docs must state sorted/deduplicated order")
+    check("not invoked by" in readme,
+          "README must state optional real-tool tests are not in CI/run.sh")
+
     if errors:
         print("offline checks FAILED:")
         for err in errors:

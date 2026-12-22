@@ -27,6 +27,9 @@ fi
 echo "==> offline assertions (defaults, fixture overrides, README, strict shells, metadata)"
 python3 test/check_port.py
 
+echo "==> engine-floor and documented-feature probes"
+OXO="$OXO" python3 test/engine_floor_probe.py
+
 echo "==> PEPPER wrapper failure-injection tests"
 python3 test/test_pepper_wrapper.py
 
