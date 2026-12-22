@@ -54,11 +54,12 @@ suite (`bash test/run.sh`) have later engine floors than 0.12.0:
 | RNA fusion `jaffal_ref` with user `jaffal_ref_dir` (targeted runs) | 0.21.2 | keep `optional = "any"` rules in the plan when producers are when-gated false (#801); targeted dead-node propagation appeared in 0.17.0, so targeted runs on <= 0.21.1 could prune it |
 | `expand_inputs` gather rules stay planned when QC/stats inputs are skipped (MultiQC with `skip_qc`/`skip_alignment`) and acceptance-suite template debug | 0.32.0 | `expand_inputs` gathers never prune consumers (#1380); v0.31.0 drops MultiQC from the plan with `skip_qc=true`, and v0.21.2 lacks template-expanded `debug --rule` |
 
-The 0.32.0 row sets the overall floor: `bash test/run.sh` fails on v0.31.0
-(plan omits MultiQC with `skip_qc=true`) and on v0.21.2 (template debug).
-The release below (v0.38.0, validated locally and in CI) satisfies the
-floor; the full acceptance suite was also run on v0.32.0. Prebuilt release
-binary (recommended):
+The 0.32.0 row sets the overall floor: the version probe rejects older
+engines, and the underlying acceptance checks fail on v0.31.0 (dry-run plan
+omits MultiQC with `skip_qc=true`) and on v0.21.2 (template-expanded
+`debug --rule` unavailable). The release below (v0.38.0, validated locally
+and in CI) satisfies the floor; the full acceptance suite was also run on
+v0.32.0. Prebuilt release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
