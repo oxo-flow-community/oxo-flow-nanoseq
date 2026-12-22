@@ -663,7 +663,7 @@ def test_minimap2_gtf_dependency():
             env.pop(key, None)
         proc = subprocess.run(
             [sb.oxo, "run", os.path.join(sb.root, "main.oxoflow"),
-             "--target", "minimap2_index", "--skip-env-setup", "--no-ai-recover",
+             "--target", "minimap2_index", "--skip-env-setup",
              "-j", "2"],
             cwd=sb.root, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, universal_newlines=True, timeout=180,
@@ -1074,6 +1074,126 @@ def test_featurecounts_de_headers():
         sb.cleanup()
 
 
+# ---------------------------------------------------------------------------
+# Finding: documented config gates (skip_qc vs MultiQC, fast5 gate scope,
+# GTF requirements, samplesheet fasta/gtf columns are metadata only)
+# ---------------------------------------------------------------------------
+def test_documented_config_contracts():
+    wf_text = read(os.path.join(ROOT, "main.oxoflow"))
+    blocks = {}
+    for block in re.split(r"(?m)^\[\[rules\]\]\s*$", wf_text)[1:]:
+        m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+        if m:
+            blocks[m.group(1)] = block
+
+    # skip_qc gates NanoPlot/FastQC only; MultiQC is gated by skip_multiqc.
+    for rule in ("nanoplot", "fastqc"):
+        when = re.search(r'(?m)^when\s*=\s*"([^"]+)"', blocks.get(rule, ""))
+        check(when and "!config.skip_qc" in when.group(1),
+              "%s must be gated by !config.skip_qc" % rule)
+    mq_when = re.search(r'(?m)^when\s*=\s*"([^"]+)"', blocks.get("multiqc", ""))
+    check(mq_when and mq_when.group(1) == "!config.skip_multiqc",
+          "multiqc must be gated only by !config.skip_multiqc, got %r"
+          % (mq_when.group(1) if mq_when else None))
+
+    # MultiQC inputs must not include NanoPlot.
+    mq_block = blocks.get("multiqc", "")
+    check("nanoplot" not in mq_block.lower(),
+          "multiqc rule must not declare NanoPlot inputs")
+
+    # All five directRNA modification rules require nanopolish_fast5 != "".
+    mod_rules = (
+        "nanopolish_index_eventalign", "xpore_dataprep", "xpore_diffmod",
+        "m6anet_dataprep", "m6anet_inference",
+    )
+    for rule in mod_rules:
+        when = re.search(r"(?m)^when\s*=\s*'([^']+)'", blocks.get(rule, ""))
+        cond = when.group(1) if when else ""
+        check('config.protocol == "directRNA"' in cond
+              and "!config.skip_modification_analysis" in cond
+              and 'config.nanopolish_fast5 != ""' in cond,
+              "%s must require directRNA, !skip_modification_analysis and "
+              "nanopolish_fast5 != \"\": %r" % (rule, cond))
+
+    # GTF is a declared input of the RNA quantification/xPore rules.
+    for rule in ("bambu", "stringtie2", "xpore_dataprep"):
+        check('"{config.gtf}"' in blocks.get(rule, ""),
+              "%s must declare {config.gtf} as an input" % rule)
+
+    # Executed plan checks for the doc claims.
+    sb = Sandbox()
+    try:
+        data, status = dry_plan(sb, args=["--arg", "skip_qc=true"])
+        check(status.get("nanoplot_cohort_barcode01") == "skip"
+              and status.get("fastqc_cohort_barcode01") == "skip",
+              "skip_qc should skip NanoPlot/FastQC")
+        check(status.get("multiqc") == "run",
+              "skip_qc alone must not skip MultiQC")
+        data, status = dry_plan(sb, args=["--arg", "skip_multiqc=true"])
+        check(status.get("multiqc") == "skip",
+              "skip_multiqc should skip MultiQC")
+        check(status.get("nanoplot_cohort_barcode01") == "run"
+              and status.get("fastqc_cohort_barcode01") == "run",
+              "skip_multiqc alone must not skip NanoPlot/FastQC")
+        def rule_status(statuses, rule):
+            if rule in statuses:
+                return statuses[rule]
+            hits = [v for k, v in statuses.items()
+                    if k.startswith(rule + "_cohort_")]
+            if "run" in hits:
+                return "run"
+            if "skip" in hits:
+                return "skip"
+            return None
+
+        data, status = dry_plan(sb, args=["--arg", "protocol=directRNA"])
+        for rule in mod_rules:
+            check(rule_status(status, rule) == "skip",
+                  "empty nanopolish_fast5 must skip %s (whole branch)" % rule)
+        data, status = dry_plan(sb, args=[
+            "--arg", "protocol=directRNA", "--arg", "nanopolish_fast5=fast5",
+            "--arg", "skip_quantification=true", "--arg",
+            "skip_fusion_analysis=true",
+        ])
+        for rule in mod_rules:
+            check(rule_status(status, rule) == "run",
+                  "configured nanopolish_fast5 should run %s" % rule)
+    finally:
+        sb.cleanup()
+
+    # Samplesheet fasta/gtf cells are validated metadata only; rule commands
+    # use the global config.reference / config.gtf overrides.
+    sb = Sandbox(overrides={
+        "reference": "test/fixtures/rna/mini_genome.fa",
+        "input": "presplit.csv",
+        "protocol": "cDNA",
+        "skip_fusion_analysis": True,
+        "skip_quantification": False,
+        "gtf": "test/fixtures/rna/mini_annotation.gtf",
+        "gtf_base": "mini_annotation",
+    })
+    try:
+        make_validated_sheet(sb.root, [
+            ("control", "1", "01", "", "other_ref.fa", "other_annot.gtf"),
+            ("treated", "1", "02", "", "other_ref.fa", "other_annot.gtf"),
+        ])
+        sb.run_rule("samplesheet_check")
+        valid = read(os.path.join(
+            sb.root, "results/pipeline_info/samplesheet.valid.csv"))
+        check("other_ref.fa" in valid and "other_annot.gtf" in valid,
+              "samplesheet_check should preserve validated fasta/gtf cells")
+        dbg_ref = debug_text(sb, "samtools_faidx")
+        check("test/fixtures/rna/mini_genome.fa" in dbg_ref
+              and "other_ref.fa" not in dbg_ref,
+              "rules must use global config.reference, not samplesheet fasta")
+        dbg_bambu = debug_text(sb, "bambu")
+        check("test/fixtures/rna/mini_annotation.gtf" in dbg_bambu
+              and "other_annot.gtf" not in dbg_bambu,
+              "rules must use global config.gtf, not samplesheet gtf")
+    finally:
+        sb.cleanup()
+
+
 def main():
     tests = [
         test_skip_demultiplexing_plan,
@@ -1083,6 +1203,7 @@ def main():
         test_featurecounts_de_headers,
         test_minimap2_gtf_dependency,
         test_multiqc_skip_flags,
+        test_documented_config_contracts,
         test_rna_annotated_fixture_execution,
     ]
     for fn in tests:

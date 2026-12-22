@@ -143,7 +143,7 @@ class Sandbox(object):
         if py3:
             os.symlink(py3, os.path.join(self.stubs, "python3"))
         # BSD/macOS zcat only accepts .Z; GNU zcat accepts .gz.  Shim it so
-        # local runs match the Linux bench host (gzip -dc is equivalent).
+        # local runs match the Linux CI host (gzip -dc is equivalent).
         zcat = os.path.join(self.stubs, "zcat")
         with open(zcat, "w") as fh:
             fh.write("#!/bin/sh\nexec gzip -dc \"$@\"\n")

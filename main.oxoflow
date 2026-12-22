@@ -35,7 +35,7 @@
 #   has no gtf, exactly like upstream where the channel is empty).
 # - Upstream CUSTOM_DUMPSOFTWAREVERSIONS merges per-process versions.yml
 #   collected at run time; the port pins the same versions statically
-#   (assets/versions.yml, tool versions = container tags) and runs the
+#   (assets/versions.yml, pinned environment versions) and runs the
 #   upstream merge script verbatim (materialized placeholders).
 
 [workflow]
@@ -55,8 +55,7 @@ protocol = "DNA"
 # demultiplexing is on; the default path therefore lets qcat detect the kit.
 # The shipped barcode-only fixture has no nanopore adapters and runs with
 # the RBK001 overrides `--arg barcode_kit=RBK001 --arg qcat_simple=true`
-# (kept in test/fixtures/fixture.args and mirrored in the bench host's
-# etc/profiles/oxo-flow-nanoseq.args; see README "Test").
+# kept in test/fixtures/fixture.args; see README "Usage").
 barcode_kit = "Auto"
 qcat_min_score = 60
 qcat_detect_middle = false
@@ -100,15 +99,22 @@ sample_bams = ""
 #    BAM_SORT_INDEX_SAMTOOLS.out.sortbam and BAM_RENAME.out.bam.
 bam_suffix = ".sorted.bam"
 # -- Reference genome (collapses the samplesheet fasta column; the default
-#    path uses a single reference for all samples, as in the upstream test data)
+#    path uses a single reference for all samples, as in the upstream test
+#    data). The samplesheet fasta/gtf cells are validated metadata only and
+#    do not select per-sample references; global config.reference/config.gtf
+#    are used for every sample.
 reference = "test/fixtures/refs/genome.fa"
 # Basename of the reference; mirrors the upstream staged-file name so that
 # indexes keep the upstream naming (genome.fa.mmi / genome.fa.sizes / genome.fa.fai)
 reference_name = "genome.fa"
-# -- GTF annotation (upstream samplesheet gtf column; empty on the default path)
+# -- GTF annotation (upstream samplesheet gtf column; empty on the default
+#    DNA path). Required for cDNA/directRNA quantification/differential
+#    analysis (bambu, stringtie2 -> featureCounts -> DESeq2/DEXSeq) and
+#    xPore dataprep; also feeds gtf2bed and RNA junction-bed/--gtf paths.
 gtf = ""
 gtf_base = ""
-# -- QC (upstream defaults: all QC on)
+# -- QC (upstream defaults: all QC on). skip_qc gates NanoPlot + FastQC only;
+#    MultiQC is gated separately by skip_multiqc.
 skip_qc = false
 skip_nanoplot = false
 skip_fastqc = false
@@ -137,7 +143,11 @@ skip_quantification = false
 skip_differential_analysis = false
 # -- RNA modification analysis (upstream default: on, gated to protocol
 #    directRNA; the fast5 dir comes from the upstream samplesheet
-#    nanopolish_fast5 column — the port takes one dir for all samples)
+#    nanopolish_fast5 column — the port takes one dir for all samples).
+#    All five modification rules (nanopolish eventalign, xPore dataprep/
+#    diffmod, m6anet dataprep/inference) also require nanopolish_fast5 != "";
+#    an empty value disables the whole directRNA modification branch, not
+#    only nanopolish, because xPore/m6anet consume nanopolish eventalign.
 skip_modification_analysis = false
 skip_xpore = false
 skip_m6anet = false
@@ -148,7 +158,8 @@ nanopolish_fast5 = ""
 #    (upstream GET_JAFFAL_REF + UNTAR); a user-supplied path is extracted
 #    (.tar.gz/.tgz/.tar) or used in place (directory) instead. jaffal_ref
 #    is optional="any" so the user-supplied branch runs even when the
-#    download rule is when-skipped.
+#    download rule is when-skipped. Keeping such a rule in the plan while
+#    its producer is when-gated false requires oxo-flow >= 0.21.2 (#801).
 skip_fusion_analysis = false
 jaffal_ref_dir = ""
 # -- MultiQC options
@@ -564,9 +575,9 @@ input = [
     # path) the pattern would expand to results/genome/.bed, which never
     # exists (gtf2bed is when-gated off) — the engine then records an empty
     # input manifest at completion and every re-run reports the file as
-    # "missing intermediate inputs", cascading a permanent 21-rule re-run
-    # loop (live-caught on bioinfo-wsx 2026-09-24). Ordering when gtf IS
-    # set is preserved by the explicit depends_on edge below.
+    # "missing intermediate inputs", causing a permanent 21-rule re-run
+    # loop. Ordering when gtf IS set is preserved by the explicit
+    # depends_on edge below.
 ]
 depends_on = ["gtf2bed"]
 output = ["{config.out_dir}/minimap2/{sample}.sam"]
@@ -906,7 +917,8 @@ conda = "envs/multiqc.yaml"
 # 19. MultiQC (upstream: MULTIQC, label process_medium)
 #     Gather rule: collects FastQC + samtools stats outputs per sample plus
 #     the software-versions and pipeline-summary ymls, then runs
-#     `multiqc -f .` exactly like upstream.
+#     `multiqc -f .` exactly like upstream. NanoPlot outputs are NOT an
+#     input (neither here nor upstream); skip_qc does not gate this rule.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "multiqc"
@@ -2040,7 +2052,8 @@ conda = "envs/dexseq.yaml"
 #     and m6anet (skip_m6anet) each run dataprep + analysis on the
 #     eventalign output. Upstream takes per-sample fast5 dirs from the
 #     samplesheet nanopolish_fast5 column; the port takes one dir for all
-#     samples (config.nanopolish_fast5) and gates the branch off when unset.
+#     samples (config.nanopolish_fast5) and gates ALL FIVE rules off when
+#     unset (empty fast5 disables xPore/m6anet too, not only nanopolish).
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "nanopolish_index_eventalign"
@@ -2299,7 +2312,8 @@ description = "Detect RNA fusions with JAFFAL (bpipe)"
 # edge inferred from the declared path). On a user-supplied jaffal_ref_dir,
 # get_jaffal_ref is when-skipped and for_jaffal.tar.gz is absent; optional
 # = "any" keeps jaffal_ref runnable from the existing FASTQ without pruning
-# it, while producing the same scheduling edge on the download branch.
+# it (requires oxo-flow >= 0.21.2, #801), while producing the same
+# scheduling edge on the download branch.
 optional = "any"
 when = 'config.protocol != "DNA" && !config.skip_fusion_analysis'
 shell = """

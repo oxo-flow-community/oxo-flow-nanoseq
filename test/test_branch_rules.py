@@ -7,7 +7,7 @@ isolated sandboxes with deterministic boundary stubs on PATH.  The stubs
 assert tool-boundary contracts (e.g. bcftools --output-type z, tabix -f,
 cuteSV private work dir) and write minimal real outputs with numeric content;
 they do not run the upstream scientific algorithms.  Real-tool integration
-checks live in test_real_tools.py (run on the bench host where envs exist).
+checks live in test_real_tools.py (run where the pinned envs are installed).
 """
 import gzip
 import io
@@ -209,6 +209,13 @@ def test_default_path():
             p = os.path.join(outdir, name)
             if os.path.islink(p):
                 check(os.path.exists(p), "dangling multiqc input symlink: " + name)
+        linked = sorted(n for n in os.listdir(outdir)
+                        if os.path.islink(os.path.join(outdir, n)))
+        check(not any("nanoplot" in n.lower() for n in linked),
+              "multiqc must not aggregate NanoPlot outputs: %r" % linked)
+        check(any("fastqc" in n for n in linked) and
+              any(n.endswith(".stats") for n in linked),
+              "multiqc missing expected FastQC/samtools inputs: %r" % linked)
 
         # Failure injection: a failing multiqc rerun must not leave stale report.
         sb.run_rule("multiqc", env_extra={"STUB_FAIL": "multiqc"}, expect_rc=7)
@@ -1181,8 +1188,12 @@ def test_plan_gating():
         check(_status(st, "nanoplot") == "skip"
               and _status(st, "fastqc") == "skip",
               "skip_qc should skip NanoPlot and FastQC")
+        check(_status(st, "multiqc") == "run",
+              "skip_qc alone must not skip MultiQC (use skip_multiqc)")
         st, _ = _dry_plan(sb, ["--arg", "skip_multiqc=true"])
         check(_status(st, "multiqc") == "skip", "skip_multiqc should skip multiqc")
+        check(_status(st, "nanoplot") == "run" and _status(st, "fastqc") == "run",
+              "skip_multiqc alone must not skip NanoPlot/FastQC")
         st, _ = _dry_plan(sb, ["--arg", "skip_bigwig=true"])
         check(_status(st, "bedtools_genomecov") == "skip"
               and _status(st, "ucsc_bedgraphtobigwig") == "skip",
