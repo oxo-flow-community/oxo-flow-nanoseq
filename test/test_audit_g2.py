@@ -663,7 +663,7 @@ def test_minimap2_gtf_dependency():
             env.pop(key, None)
         proc = subprocess.run(
             [sb.oxo, "run", os.path.join(sb.root, "main.oxoflow"),
-             "--target", "minimap2_index", "--skip-env-setup", "--no-ai-recover",
+             "--target", "minimap2_index", "--skip-env-setup",
              "-j", "2"],
             cwd=sb.root, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, universal_newlines=True, timeout=180,

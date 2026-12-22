@@ -42,21 +42,23 @@ for the activation keys.
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow >= 0.21.2** (validated on v0.38.0). Features used by
-this workflow and documented below have later engine floors than 0.12.0:
+Requires **oxo-flow >= 0.32.0** (validated on v0.32.0 and v0.38.0).
+Features used by this workflow, its documented recipes and the acceptance
+suite (`bash test/run.sh`) have later engine floors than 0.12.0:
 
 | documented feature | first supported oxo-flow | engine change |
 |---|---|---|
 | `--samples @cohort.tsv` per-run cohort sheet | 0.13.1 | `@path` sample-sheet replacement |
 | content-addressed `<name>-<hash8>` envs and pre-staging | 0.16.0 | content-hash env naming |
-| pre-split recipe with unused `input_path` | 0.21.0 | skip missing-input checks for when-gated-off rules (#497) |
-| RNA fusion `jaffal_ref` with user `jaffal_ref_dir` | 0.21.2 | keep `optional = "any"` rules in the plan when producers are when-gated false (#801) |
+| pre-split recipe with unused `input_path` (validate gate) | 0.21.0 | skip missing-input checks for when-gated-off rules (#497) |
+| RNA fusion `jaffal_ref` with user `jaffal_ref_dir` (targeted runs) | 0.21.2 | keep `optional = "any"` rules in the plan when producers are when-gated false (#801); targeted dead-node propagation appeared in 0.17.0, so targeted runs on <= 0.21.1 could prune it |
+| `expand_inputs` gather rules stay planned when QC/stats inputs are skipped (MultiQC with `skip_qc`/`skip_alignment`) and acceptance-suite template debug | 0.32.0 | `expand_inputs` gathers never prune consumers (#1380); v0.31.0 drops MultiQC from the plan with `skip_qc=true`, and v0.21.2 lacks template-expanded `debug --rule` |
 
-The fusion fix sets the overall floor: engines 0.18.0-0.21.1 would prune
-the user-supplied `jaffal_ref` branch, and the documented recipes and env
-pre-staging assume the other three fixes. The release below (v0.38.0,
-validated locally and in CI) satisfies the floor. Prebuilt release binary
-(recommended):
+The 0.32.0 row sets the overall floor: `bash test/run.sh` fails on v0.31.0
+(plan omits MultiQC with `skip_qc=true`) and on v0.21.2 (template debug).
+The release below (v0.38.0, validated locally and in CI) satisfies the
+floor; the full acceptance suite was also run on v0.32.0. Prebuilt release
+binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
@@ -259,8 +261,9 @@ quantification_method=bambu` or `stringtie2`. The GTF is required for
 quantification/differential analysis (`bambu`/`stringtie2`/`featureCounts`
 → `DESeq2`/`DEXSeq`) and xPore dataprep, not only for junction beds; see
 [Requirements](#3-requirements). Fusion detection (JAFFAL) is on by default
-for `protocol != DNA` and needs oxo-flow >= 0.21.2 when `jaffal_ref_dir` is
-user-supplied; supply a pre-extracted reference with
+for `protocol != DNA`; on engines <= 0.21.1 targeted runs could prune the
+user-supplied `jaffal_ref` branch (#801 fixed in 0.21.2; the overall
+documented floor is >= 0.32.0). Supply a pre-extracted reference with
 `--arg jaffal_ref_dir=/data/jaffal_ref` for offline runs, or pass
 `--arg skip_fusion_analysis=true` to skip it. For `directRNA` modification
 analysis, set `--arg nanopolish_fast5=/data/fast5` (one directory for all
@@ -659,8 +662,10 @@ does not delete pre-existing `results/` from your checkout. It covers:
 - `test/engine_floor_probe.py` — engine-floor and feature probe: checks the
   installed oxo-flow version against the documented floor, verifies the
   `<name>-<hash8>` env naming (using a fake conda), `--samples @cohort.tsv`
-  replacement, the user-supplied `jaffal_ref` branch with a when-skipped
-  `get_jaffal_ref`, and the pre-split recipe with an unused `input_path`.
+  replacement, a **targeted** `-t jaffal_ref` plan keeping the user-supplied
+  `jaffal_ref` branch while `get_jaffal_ref` is when-skipped, and the
+  pre-split recipe in dry-run plus `oxo-flow validate` (gate on: missing
+  unused `input_path` passes; gate off: validate fails E010).
 - `test/test_audit_g2.py` — executed regression tests for condition
   metadata (`sample_conditions.sh`), pre-split staging
   (`skip_demultiplexing=true` + `fastq_stage`), configurable barcodes,
@@ -691,7 +696,7 @@ they do not run `test/test_real_tools.py` or heavy upstream algorithms.
 | medaka short-variant chain (medaka_variant → bgzip → tabix) | offline stubbed; **not live-covered by CI** | `test/test_branch_rules.py` executes the rule shells with deterministic boundary stubs, plan gates and failure/rerun checks; `test/test_real_tools.py` covers real bgzip/tabix (optional) but not the medaka caller. A historical bench run on the tiny fixture (`--samples barcode01` only) completed with medaka 1.4.4, but that 60-read fixture has no meaningful variant signal; full medaka `call_variant` is not re-run by `test/run.sh`/CI |
 | Sniffles/cuteSV structural-variant chain (caller → bcftools sort → tabix) | offline stubbed; real bcftools/tabix optional | `test/test_branch_rules.py` executes both caller shells and sort/tabix shells with boundary stubs (parallel samples, private scratch, BGZF sort, `tabix -f` rerun) and plan gates. Real bcftools/tabix are exercised only by the optional `test/test_real_tools.py`; the full Sniffles/cuteSV callers are not live-covered |
 | NanoLyse branch | offline stubbed; real tool optional | boundary-stub rule execution and plan gate in `test/test_branch_rules.py`; `test/test_real_tools.py` runs real NanoLyse 1.2.0 with the checked-in lambda fixture when its env exists |
-| `cDNA`/`directRNA` quantification + differential (bambu/stringtie2, DESeq2/DEXSeq) | boundary-stub executed; **not live-covered** | `test/test_branch_rules.py` and `test/test_audit_g2.py` execute the rule shells on `test/fixtures/rna/mini_genome.fa`/`mini_annotation.gtf` with deterministic stubs. Historical smoke runs used the 60-read fixture, whose reads align to the `real_read_*` contigs rather than the annotated chr1 region, so bambu read filtering legitimately fails on zero-overlap data; a real-tool full RNA run on reads overlapping those transcripts remains the live boundary |
+| `cDNA`/`directRNA` quantification + differential (bambu/stringtie2, DESeq2/DEXSeq) | boundary-stub executed; **not live-covered** | `test/test_branch_rules.py` executes the bambu/stringtie2/DESeq2/DEXSeq shells with deterministic stubs using `test/fixtures/refs/mini.gtf` (and `genome.fa`); `test/test_audit_g2.py` executes the annotated-transcript RNA fixture (`test/fixtures/rna/mini_genome.fa` + `mini_annotation.gtf`). Historical smoke runs used the 60-read fixture, whose reads align to the `real_read_*` contigs rather than the annotated chr1 region, so bambu read filtering legitimately fails on zero-overlap data; a real-tool full RNA run on reads overlapping those transcripts remains the live boundary |
 | RNA fusion (JAFFAL) | **not live-covered** | gated off on the DNA path; the fixture/CI DNA path sets `skip_fusion_analysis=true`, and the figshare reference bundle is not staged. Annotated RNA tests use boundary stubs and `test/fixtures/rna/mini_annotation.gtf`; the optional `test/test_real_tools.py` check covers real bpipe + tar extraction with a fake Groovy, not full JAFFAL |
 | adapter-aware qcat `Auto` + EPI2ME model | not live-covered by the fixture | the barcode-only fixture has no nanopore adapters and uses the documented `test/fixtures/fixture.args` overrides (`barcode_kit=RBK001`, `qcat_simple=true`); real adapter-containing reads use the upstream-faithful defaults |
 | all gated branches and failure paths | executed offline | every rule shell runs in `test/test_branch_rules.py` with deterministic boundary stubs and plan-gate checks; scientific algorithms are not executed by stubs |

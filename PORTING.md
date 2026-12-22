@@ -5,9 +5,10 @@ This document records the pinned environment details behind the
 
 ## Engine floor
 
-This workflow supports **oxo-flow >= 0.21.2** and is validated on v0.38.0
-(CI installs that checksum-pinned release). The floor is set by the engine
-features the workflow and README recipes use:
+This workflow supports **oxo-flow >= 0.32.0** and is validated on v0.32.0
+and v0.38.0 (CI installs the checksum-pinned v0.38.0 release). The floor is
+set by the engine features the workflow, README recipes and acceptance tests
+use:
 
 - **0.13.1** — `--samples @cohort.tsv` replaces the declared samples from a
   samplesheet (`@path` syntax; v0.12.0 only documented names, `first:N` and
@@ -22,24 +23,33 @@ features the workflow and README recipes use:
 - **0.21.2** — plan-time pruning keeps `optional = "any"` rules when their
   producers are when-gated false (#801). `jaffal_ref` declares
   `optional = "any"` and consumes `{config.out_dir}/jaffal/for_jaffal.tar.gz`
-  from the when-gated `get_jaffal_ref`; engines 0.18.0-0.21.1 could prune the
-  user-supplied `jaffal_ref` branch when `jaffal_ref_dir` is set. This sets
-  the overall floor.
+  from the when-gated `get_jaffal_ref`. Targeted runs on engines <= 0.21.1
+  could prune the user-supplied `jaffal_ref` branch when `jaffal_ref_dir` is
+  set (targeted dead-node propagation appeared in 0.17.0; untargeted
+  full-DAG runs did not prune).
+- **0.32.0** — `expand_inputs` gathers never prune consumers (#1380), so
+  MultiQC stays planned when `skip_qc`/`skip_alignment` removes its
+  FastQC/samtools inputs (v0.31.0 drops MultiQC from the plan with
+  `skip_qc=true`). The acceptance suite's template-expanded `debug --rule`
+  also requires an engine newer than 0.21.2. This sets the overall floor.
 
 `test/engine_floor_probe.py` verifies the installed version against the
 documented floor and probes these behaviors (env hashing, `--samples @file`,
-the user-supplied fusion branch and the pre-split recipe).
+a targeted user-supplied fusion branch and the pre-split dry-run plus
+validate gate).
 
 ## Environment model
 
 Every rule runs in a pinned conda environment declared under `envs/*.yaml`
 (conda-forge and bioconda builds plus exact PyPI version pins,
 commit-pinned git sources, and repo-local pinned-source installers). No
-container runtime is required. Starting with oxo-flow 0.16.0 (required here,
-see [Engine floor](#engine-floor)), the engine creates each content-addressed
-environment (`<yaml-name>-<sha256(spec bytes)[:8]>`) on first use; check
-readiness with `oxo-flow env check main.oxoflow`. For offline or pre-staged
-machines create the exact runtime environment with the same name:
+container runtime is required. Content-addressed environment naming was
+introduced in oxo-flow 0.16.0; this workflow's overall supported floor is
+0.32.0 (see [Engine floor](#engine-floor)). The engine creates each
+content-addressed environment (`<yaml-name>-<sha256(spec bytes)[:8]>`) on
+first use; check readiness with `oxo-flow env check main.oxoflow`. For
+offline or pre-staged machines create the exact runtime environment with the
+same name:
 
 ```bash
 spec=envs/qcat.yaml

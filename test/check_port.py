@@ -504,8 +504,9 @@ def main():
     if floor_m:
         floor = floor_m.group(1)
         floor_t = tuple(int(x) for x in floor.split("."))
-        check(floor_t >= (0, 21, 2),
-              "README engine floor %s must be >= 0.21.2 (optional=any fix #801)" % floor)
+        check(floor_t >= (0, 32, 0),
+              "README engine floor %s must be >= 0.32.0 (acceptance suite: "
+              "expand_inputs gather #1380 + template debug)" % floor)
         check("oxo-flow >= " + floor in meta_engine,
               "metadata installation.engine must match README floor %s" % floor)
         check("oxo-flow >= " + floor in porting,
@@ -514,20 +515,49 @@ def main():
             "0.13.1" in readme and "--samples @" in readme and
             "0.16.0" in readme and "hash8" in readme and
             "0.21.0" in readme and "input_path" in readme and
-            "0.21.2" in readme and 'optional = "any"' in readme,
+            "0.21.2" in readme and 'optional = "any"' in readme and
+            "0.17.0" in readme and "targeted" in readme and
+            "0.32.0" in readme and "expand_inputs" in readme and "#1380" in readme,
             "README must document the per-feature engine floors "
             "(0.13.1 --samples @, 0.16.0 hash8 envs, 0.21.0 unused input_path, "
-            "0.21.2 optional=any)")
+            "0.21.2 targeted optional=any from 0.17.0, 0.32.0 #1380)")
         check("0.13.1" in porting and "0.16.0" in porting and
               "0.21.0" in porting and "0.21.2" in porting and
-              "optional = \"any\"" in porting,
+              "optional = \"any\"" in porting and "0.17.0" in porting and
+              "0.32.0" in porting and "expand_inputs" in porting and
+              "#1380" in porting,
               "PORTING.md must document the per-feature engine floors")
+        check("0.32.0" in meta_engine and "0.32.0" in readme,
+              "metadata/README must state the 0.32.0 overall floor")
     check("Requires **oxo-flow >= 0.12.0**" not in readme and
           "oxo-flow >= 0.12.0" not in meta_engine and
           "Requires **oxo-flow >= 0.16.0**" not in readme and
           "install >= 0.16.0" not in readme and
-          ">= 0.16.0" not in meta_engine,
-          "stale 0.12.0/0.16.0 engine-floor claims remain")
+          ">= 0.16.0" not in meta_engine and
+          "Requires **oxo-flow >= 0.21.2**" not in readme and
+          "oxo-flow >= 0.21.2" not in meta_engine,
+          "stale 0.12/0.16/0.21 engine-floor claims remain")
+    check("required here" not in porting,
+          "PORTING.md must not imply 0.16.0 is the overall requirement")
+    for rel in ("test/engine_floor_probe.py", "test/test_audit_g2.py",
+                "test/run.sh", ".github/workflows/ci.yml"):
+        check("--no-ai-recover" not in read(os.path.join(ROOT, rel)),
+              "%s uses --no-ai-recover (requires oxo-flow >= 0.32.0; the "
+              "suite/probe must not depend on it)" % rel)
+    probe_text = read(os.path.join(ROOT, "test", "engine_floor_probe.py"))
+    check('"-t", "jaffal_ref"' in probe_text,
+          "engine_floor_probe.py must target jaffal_ref so dead-node "
+          "pruning is exercised on affected engines")
+    check('"validate", wf_skip' in probe_text and
+          '"validate", wf_on' in probe_text and
+          "skip_demultiplexing" in probe_text and "E010" in probe_text,
+          "engine_floor_probe.py must exercise both validate gate-on/off "
+          "checks for the pre-split missing input_path")
+    for txt, label in ((readme, "README.md"), (porting, "PORTING.md")):
+        check("targeted runs" in txt.lower() and "0.17.0" in txt and
+              "0.18.0-0.21.1" not in txt,
+              "%s must qualify optional=any pruning to targeted runs from "
+              "0.17.0 (not all runs, not only 0.18.0-0.21.1)" % label)
     check("0.12-0.14" in porting,
           "PORTING.md should note pre-0.16 env naming used the plain YAML name")
     ci_pins = re.findall(

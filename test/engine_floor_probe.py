@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Probe the installed oxo-flow against the documented floor and features.
 
-The README/PORTING/metadata floor is oxo-flow >= 0.21.2 because the workflow
-uses features whose engine fixes landed at 0.13.1 (--samples @file), 0.16.0
-(content-addressed <name>-<hash8> envs), 0.21.0 (skip missing-input checks
-for when-gated-off rules) and 0.21.2 (keep optional="any" rules when their
-producers are when-gated false). This probe executes the documented shapes
-offline, without building environments or running real tools.
+The README/PORTING/metadata floor is oxo-flow >= 0.32.0 because the
+workflow, its documented recipes and the acceptance suite use features whose
+engine fixes landed at 0.13.1 (--samples @file), 0.16.0 (content-addressed
+<name>-<hash8> envs), 0.21.0 (skip missing-input checks for when-gated-off
+rules), 0.21.2 (keep optional="any" rules when their producers are
+when-gated false; targeted pruning affects <= 0.21.1) and 0.32.0
+(expand_inputs gathers stay planned when skip_qc/skip_alignment removes QC
+inputs, #1380; template-expanded debug used by test/run.sh). This probe
+executes the documented shapes offline, without building environments or
+running real tools.
 """
 import hashlib
 import json
@@ -175,8 +179,7 @@ def probe_env_naming(tmp):
                 "MAMBA_EXE", "CONDA_PYTHON_EXE"):
         env.pop(key, None)
     proc = subprocess.run(
-        [OXO, "run", os.path.join(work, "probe.oxoflow"), "--no-ai-recover",
-         "-j", "1"],
+        [OXO, "run", os.path.join(work, "probe.oxoflow"), "-j", "1"],
         cwd=work, env=env, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
     check(proc.returncode == 0,
@@ -225,19 +228,49 @@ def probe_fusion_optional_any(tmp):
     gtf = os.path.join(ROOT, "test", "fixtures", "rna", "mini_annotation.gtf")
     data = dry_run([
         "--samples", "first:1",
+        "-t", "jaffal_ref",
         "--arg", "protocol=cDNA",
         "--arg", "jaffal_ref_dir=" + ref,
         "--arg", "gtf=" + gtf,
         "--arg", "gtf_base=mini_annotation",
     ], out)
     statuses = status_map(data)
-    check(match_status(statuses, "get_jaffal_ref") == "skip",
-          "get_jaffal_ref should be skipped when jaffal_ref_dir is set")
-    check(match_status(statuses, "jaffal_ref") == "run",
-          "jaffal_ref was pruned/skipped for a user-supplied jaffal_ref_dir "
-          "(status=%r); oxo-flow >= 0.21.2 is required to keep optional=\"any\" "
-          "rules when the producer is when-gated false (#801)"
-          % statuses.get("jaffal_ref_cohort_barcode01"))
+    # Targeting jaffal_ref is essential: untargeted full-DAG plans skip
+    # dead-node pruning even on engines before 0.21.2, so an untargeted
+    # probe cannot detect the #801 regression. On 0.17.0-0.21.1 the
+    # targeted plan is pruned to empty and jaffal_ref disappears.
+    jaffal = [(name, st) for name, st in statuses.items()
+              if name.startswith("jaffal_ref")]
+    check(jaffal,
+          "targeted dry-run (-t jaffal_ref) produced no jaffal_ref rule: "
+          "engines <= 0.21.1 can prune optional=\"any\" rules when the "
+          "producer is when-gated false; oxo-flow >= 0.21.2 is required (#801)")
+    check(any(st == "run" for _, st in jaffal),
+          "targeted jaffal_ref was skipped for a user-supplied "
+          "jaffal_ref_dir (statuses=%r); oxo-flow >= 0.21.2 is required to "
+          "keep optional=\"any\" rules when the producer is when-gated "
+          "false (#801)" % jaffal)
+    check(statuses.get("get_jaffal_ref") in (None, "skip"),
+          "get_jaffal_ref should be skipped/absent with user jaffal_ref_dir: %r"
+          % statuses.get("get_jaffal_ref"))
+
+
+def _validate_workflow(tmp, name, skip_demux, missing):
+    work = os.path.join(tmp, name)
+    os.makedirs(work)
+    for entry in ("scripts", "assets", "test", "envs"):
+        os.symlink(os.path.join(ROOT, entry), os.path.join(work, entry))
+    text = open(os.path.join(ROOT, "main.oxoflow")).read()
+    text, n1 = re.subn(r"(?m)^skip_demultiplexing\s*=\s*(true|false)\s*$",
+                       "skip_demultiplexing = " + ("true" if skip_demux else "false"),
+                       text, count=1)
+    text, n2 = re.subn(r'(?m)^input_path\s*=\s*"[^"]*"\s*$',
+                       'input_path = "' + missing + '"', text, count=1)
+    check(n1 == 1 and n2 == 1,
+          "could not rewrite skip_demultiplexing/input_path for validate probe")
+    wf = os.path.join(work, "main.oxoflow")
+    open(wf, "w").write(text)
+    return wf
 
 
 def probe_presplit_unused_input(tmp):
@@ -259,6 +292,29 @@ def probe_presplit_unused_input(tmp):
     check(not os.path.exists(missing),
           "probe unexpectedly created the unused input_path")
 
+    # #497 is a validate/missing-source gate, not a dry-run plan check:
+    # validate the real workflow with the missing unused input_path while
+    # skip_demultiplexing=true (must pass), then with the gate off (must
+    # fail the E010/missing-input check). This catches both a missing
+    # when-gated-off skip and a globally disabled input-existence check.
+    wf_skip = _validate_workflow(tmp, "validate-skip", True, missing)
+    proc = subprocess.run([OXO, "validate", wf_skip], cwd=os.path.dirname(wf_skip),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          universal_newlines=True, timeout=120)
+    check(proc.returncode == 0,
+          "validate failed with skip_demultiplexing=true and a missing unused "
+          "input_path; engine >= 0.21.0 skips missing-input checks for "
+          "when-gated-off rules (#497): %s" % proc.stdout[-3000:])
+    wf_on = _validate_workflow(tmp, "validate-on", False, missing)
+    proc_on = subprocess.run([OXO, "validate", wf_on], cwd=os.path.dirname(wf_on),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             universal_newlines=True, timeout=120)
+    check(proc_on.returncode != 0 and
+          ("does not exist" in proc_on.stdout or "E010" in proc_on.stdout),
+          "validate must fail on the missing input_path when "
+          "skip_demultiplexing=false (control for #497): rc=%d output=%s"
+          % (proc_on.returncode, proc_on.stdout[-3000:]))
+
 
 def main():
     floor = documented_floor()
@@ -272,8 +328,8 @@ def main():
         probe_samples_at_file(tmp)
         print("==> PASS --samples @cohort.tsv sample-sheet replacement")
         probe_fusion_optional_any(tmp)
-        print("==> PASS optional=\"any\" user-supplied jaffal_ref branch stays "
-              "planned")
+        print("==> PASS targeted optional=\"any\" user-supplied jaffal_ref "
+              "branch stays planned")
         probe_presplit_unused_input(tmp)
         print("==> PASS pre-split recipe with unused input_path")
     finally:
